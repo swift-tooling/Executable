@@ -1,0 +1,182 @@
+import Foundation
+import plate
+
+/// Whether a discovered package needs a build: the one decision `sbm rr`, its dry run and
+/// `sbm build -r` share. A package is behind when a product's recorded source fingerprint
+/// differs from the source on disk (`PackageVersionStatus`).
+public enum PackageRebuild {
+    public enum Decision {
+        /// A nested Tests/ package: run by `sbm test`, never built here.
+        case tests
+
+        /// A nested Benchmarks/ package: run by `sbm bench`, never built here.
+        case benchmarks
+
+        /// package.frame says `.ignore = true` (a retired generation).
+        case ignored
+
+        /// Only a legacy build-object.pkl: `sbm modernize` first.
+        case legacy
+
+        /// No package.frame.
+        case unconfigured
+
+        case current(PackageVersionStatus)
+        case behind(PackageVersionStatus)
+    }
+
+    public static func decide(
+        _ directory: URL
+    ) async throws -> Decision {
+        if let file = try BuildObjectDiscovery.local(named: PackageFrame.fileName, in: directory) {
+            switch try PackageFrame.read(file) {
+            case .tests:
+                return .tests
+
+            case .benchmarks:
+                return .benchmarks
+
+            default:
+                break
+            }
+        }
+
+        guard let package = try PackageFrame.package(in: directory) else {
+            return try BuildObjectDiscovery.local(named: BuildObjectDiscovery.legacyConfiguration, in: directory) != nil
+                ? .legacy
+                : .unconfigured
+        }
+
+        guard !package.ignore else {
+            return .ignored
+        }
+
+        let status = try await PackageVersionStatus.inspect(
+            at: directory,
+            configuration: package
+        )
+
+        return status.behind.isEmpty
+            ? .current(status)
+            : .behind(status)
+    }
+}
+
+/// `sbm build -r [root]` / `sbm build-recursively`: every package below the root whose source
+/// changed since its last build, each built as its own package.frame says. No git: updating
+/// repositories is `sbm rr`'s job.
+public enum RecursiveBuild {
+    public static let defaultDepth = 6
+
+    public static func run(
+        root: URL,
+        depth: Int?,
+        dryRun: Bool
+    ) async throws {
+        let root = root.standardizedFileURL
+        let objects = try ObjectRenewer.discover(
+            under: root,
+            maxDepth: depth ?? defaultDepth,
+            criteria: .init(upstream: false, compiled: true)
+        )
+
+        print("Build recursively".ansi(.bold))
+        print("Root: \(root.path)".ansi(.brightBlack))
+        print("Depth: \(depth ?? defaultDepth)".ansi(.brightBlack))
+        if dryRun {
+            print("Dry run: ON".ansi(.yellow))
+        }
+        print()
+
+        var built: [String] = []
+        var failed: [String] = []
+        var current = 0
+
+        for object in objects where object.compilable != false {
+            let directory = URL(fileURLWithPath: object.path, isDirectory: true)
+            let label = relative(directory, to: root)
+
+            switch try await PackageRebuild.decide(directory) {
+            case .tests, .benchmarks, .unconfigured:
+                continue
+
+            case .ignored:
+                print("  ignored  ".ansi(.brightBlack) + label.ansi(.brightBlack))
+
+            case .legacy:
+                print("  legacy   ".ansi(.yellow) + label + "  build-object.pkl: run `sbm modernize`".ansi(.brightBlack))
+
+            case .current:
+                current += 1
+                print("  current  ".ansi(.brightBlack) + label)
+
+            case .behind(let status):
+                for product in status.behind {
+                    print("  build    ".ansi(.bold) + label + "  \(product): \(status.reason(product) ?? "unknown")".ansi(.brightBlack))
+                }
+
+                guard !dryRun else {
+                    continue
+                }
+
+                print()
+                do {
+                    try await ObjectRenewer.execute(in: directory)
+                    built.append(label)
+                } catch {
+                    print("  failed   ".ansi(.red, .bold) + label + "  \(error)".ansi(.brightBlack))
+                    failed.append(label)
+                }
+                print()
+            }
+        }
+
+        print()
+        guard !dryRun else {
+            print("Dry run: nothing built.".ansi(.yellow))
+            return
+        }
+
+        print("Built \(built.count), current \(current), failed \(failed.count).".ansi(.bold))
+        for label in failed {
+            print("  failed   ".ansi(.red) + label)
+        }
+
+        guard failed.isEmpty else {
+            throw RecursiveBuildError.failures(failed)
+        }
+    }
+
+    static func relative(
+        _ directory: URL,
+        to root: URL
+    ) -> String {
+        let path = directory.standardizedFileURL.path
+        let base = root.path.hasSuffix("/") ? root.path : root.path + "/"
+
+        guard path.hasPrefix(base) else {
+            return path == root.path ? "." : path
+        }
+
+        return String(path.dropFirst(base.count))
+    }
+}
+
+public enum RecursiveBuildError: Error, LocalizedError, Equatable {
+    case failures([String])
+    case rootWithoutRecursion(String)
+    case flagsWithRecursion([String])
+
+    public var errorDescription: String? {
+        switch self {
+        case .failures(let packages):
+            "\(packages.count) package(s) failed to build: \(packages.joined(separator: ", "))."
+
+        case .rootWithoutRecursion(let value):
+            "'\(value)' is not a command; a root, --depth and --dry-run apply only with -r (sbm build -r [root])."
+
+        case .flagsWithRecursion(let names):
+            "With -r each package builds as its own package.frame says; these flags do not apply: \(names.map { "--\($0)" }.joined(separator: ", "))."
+        }
+    }
+}

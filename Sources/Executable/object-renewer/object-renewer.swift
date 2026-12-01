@@ -170,47 +170,41 @@ public struct ObjectRenewer: Sendable {
         //     throw ObjectRenewerError.compilableNotConfigured(object.path)
         // }
 
-        // A nested test or benchmark package (Tests/, Benchmarks/) is run by `sbm test`, never renewed.
-        if compilable,
-           let file = try BuildObjectDiscovery.local(named: PackageFrame.fileName, in: resolvedPaths.directory),
-           case .tests = try PackageFrame.read(file) {
+        guard compilable else { return }
+
+        switch try await PackageRebuild.decide(resolvedPaths.directory) {
+        case .tests:
             printi("Test package; skipping.".ansi(.brightBlack))
-            return
-        }
-        if compilable,
-           let file = try BuildObjectDiscovery.local(named: PackageFrame.fileName, in: resolvedPaths.directory),
-           case .benchmarks = try PackageFrame.read(file) {
+
+        case .benchmarks:
             printi("Benchmark package; skipping.".ansi(.brightBlack))
-            return
-        }
 
-        if compilable, let package = try PackageFrame.package(in: resolvedPaths.directory) {
-            guard !package.ignore else {
-                printi("Ignored (package.frame .ignore = true); skipping.".ansi(.brightBlack))
-                return
-            }
+        case .ignored:
+            printi("Ignored (package.frame .ignore = true); skipping.".ansi(.brightBlack))
 
-            // Each product's metadata records the source fingerprint it was built from.
-            let status = try await PackageVersionStatus.inspect(at: resolvedPaths.directory, configuration: package)
-            if status.behind.isEmpty {
-                printi("Products are current (source \(status.source.map { PackageVersionStatus.short($0.value) } ?? "unknown")); skipping compile.")
-            } else if record {
-                let recorded = try status.recordSource()
-                let unbuilt = status.behind.filter { !recorded.contains($0) }
-                printi("Recorded source \(status.source.map { PackageVersionStatus.short($0.value) } ?? "unknown") as built: \(recorded.isEmpty ? "none" : recorded.joined(separator: ", "))")
-                if !unbuilt.isEmpty {
-                    printi("Never built, left behind: \(unbuilt.joined(separator: ", "))".ansi(.yellow))
-                }
-            } else {
-                for product in status.behind {
-                    printi("Behind: \(product): \(status.reason(product) ?? "unknown")")
-                }
-                printi("Compiling…")
-                try await execute(in: resolvedPaths.directory)
-            }
-        } else if compilable,
-                  try BuildObjectDiscovery.local(named: BuildObjectDiscovery.legacyConfiguration, in: resolvedPaths.directory) != nil {
+        case .legacy:
             printi("Legacy build-object.pkl; run `sbm modernize` there. Skipping compile.")
+
+        case .unconfigured:
+            break
+
+        case .current(let status):
+            printi("Products are current (source \(status.source.map { PackageVersionStatus.short($0.value) } ?? "unknown")); skipping compile.")
+
+        case .behind(let status) where record:
+            let recorded = try status.recordSource()
+            let unbuilt = status.behind.filter { !recorded.contains($0) }
+            printi("Recorded source \(status.source.map { PackageVersionStatus.short($0.value) } ?? "unknown") as built: \(recorded.isEmpty ? "none" : recorded.joined(separator: ", "))")
+            if !unbuilt.isEmpty {
+                printi("Never built, left behind: \(unbuilt.joined(separator: ", "))".ansi(.yellow))
+            }
+
+        case .behind(let status):
+            for product in status.behind {
+                printi("Behind: \(product): \(status.reason(product) ?? "unknown")")
+            }
+            printi("Compiling…")
+            try await execute(in: resolvedPaths.directory)
         }
     }
 

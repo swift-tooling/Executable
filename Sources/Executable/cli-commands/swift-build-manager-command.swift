@@ -8,6 +8,7 @@ public enum SwiftBuildManagerCommand: ArgumentCommand {
         SwiftAppCommand.self,
         SwiftAppExecCommand.self,
         SwiftBuildCommand.self,
+        SwiftBuildRecursivelyCommand.self,
         SwiftTestCommand.self,
         SwiftBenchCommand.self,
         SwiftDocsCommand.self,

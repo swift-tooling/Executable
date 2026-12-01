@@ -150,6 +150,33 @@ public enum SwiftBuildCommand: BoundArgumentCommand {
         )
         public var build: Bool
 
+        @Flag(
+            "recursive",
+            short: "r",
+            help: "Build every package below the root whose source changed since its last build, each as its own package.frame says (like `sbm rr`, without git). Same as `sbm build-recursively`."
+        )
+        public var recursive: Bool
+
+        @Arg(
+            "root",
+            help: "With -r: the directory to search (defaults to the project directory).",
+            default: ""
+        )
+        public var root: String
+
+        @Opt(
+            "depth",
+            help: "With -r: how deep to search (root = 0; default 6)."
+        )
+        public var depth: Int?
+
+        @Flag(
+            "dry-run",
+            short: "n",
+            help: "With -r: list what would build (current, build with the reason, ignored), without building."
+        )
+        public var dryRun: Bool
+
         @Group("tidy")
         public var tidy: SwiftTidyOptions
 
@@ -175,6 +202,32 @@ public enum SwiftBuildCommand: BoundArgumentCommand {
         _ options: Options,
         invocation: ParsedInvocation
     ) async throws {
+        if options.recursive {
+            let foreign = recursionForeignInput(invocation)
+            guard foreign.isEmpty else {
+                throw RecursiveBuildError.flagsWithRecursion(foreign)
+            }
+
+            let project = options.project.map {
+                URL(fileURLWithPath: $0, isDirectory: true)
+            } ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+
+            try await RecursiveBuild.run(
+                root: options.root.isEmpty
+                    ? project
+                    : URL(fileURLWithPath: (options.root as NSString).expandingTildeInPath, isDirectory: true),
+                depth: options.depth,
+                dryRun: options.dryRun
+            )
+            return
+        }
+
+        guard options.root.isEmpty, options.depth == nil, !options.dryRun else {
+            throw RecursiveBuildError.rootWithoutRecursion(
+                options.root.isEmpty ? (options.dryRun ? "--dry-run" : "--depth") : options.root
+            )
+        }
+
         let buildRequest: Build.Request
 
         if options.inheritAncestor {
@@ -346,6 +399,18 @@ public enum SwiftBuildCommand: BoundArgumentCommand {
 }
 
 extension SwiftBuildCommand {
+    /// The options given with `-r` that `-r` does not take (each package uses its own frame).
+    static func recursionForeignInput(
+        _ invocation: ParsedInvocation
+    ) -> [String] {
+        let allowed: Set<ParamName> = ["recursive", "root", "depth", "dry-run", "project"]
+        let given = Set(invocation.values.keys)
+            .union(invocation.repeatedValues.keys)
+            .union(invocation.flags.keys)
+
+        return given.subtracting(allowed).map(\.rawValue).sorted()
+    }
+
     /// Whether the invocation overrides any package.frame field. `-t`/`-b` and the tidy flags only
     /// add steps around the build, so `sbm -t` builds exactly the way package.frame says.
     @_spi(Testing) public static func hasExplicitInput(

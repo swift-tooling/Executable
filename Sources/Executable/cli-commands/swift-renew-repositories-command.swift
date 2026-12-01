@@ -127,22 +127,14 @@ public enum SwiftRenewRepositoriesCommand: BoundArgumentCommand {
             for object in objects where object.compilable != false {
                 let directory = URL(fileURLWithPath: object.path, isDirectory: true)
 
-                guard let package = try? PackageFrame.package(in: directory) else {
-                    continue
-                }
-
-                if package.ignore {
+                switch try? await PackageRebuild.decide(directory) {
+                case .ignored:
                     print("  ignored  ".ansi(.brightBlack) + object.path.ansi(.brightBlack))
-                    continue
-                }
 
-                guard let status = try? await PackageVersionStatus.inspect(at: directory, configuration: package) else {
-                    continue
-                }
-
-                if status.behind.isEmpty {
+                case .current:
                     print("  current  ".ansi(.brightBlack) + object.path)
-                } else {
+
+                case .behind(let status):
                     for product in status.behind {
                         print(
                             "  build    ".ansi(.bold)
@@ -150,6 +142,9 @@ public enum SwiftRenewRepositoriesCommand: BoundArgumentCommand {
                                 + "  \(product): \(status.reason(product) ?? "unknown")".ansi(.brightBlack)
                         )
                     }
+
+                default:
+                    continue
                 }
             }
             return
