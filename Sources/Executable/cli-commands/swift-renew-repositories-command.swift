@@ -26,10 +26,10 @@ public enum SwiftRenewRepositoriesCommand: BoundArgumentCommand {
         public var maxDepth: Int
 
         @Flag(
-            "safe",
-            help: "Safe mode: do not discard local commits / dirty worktrees."
+            "discard-local-changes",
+            help: "Reset every repository to its upstream, discarding local commits and uncommitted changes. Only for deploy checkouts (malinois), never a working machine. Without it, a dirty or diverged repository is skipped."
         )
-        public var safe: Bool
+        public var discardLocalChanges: Bool
 
         @Flag(
             "dry-run",
@@ -71,8 +71,8 @@ public enum SwiftRenewRepositoriesCommand: BoundArgumentCommand {
         print("Root: \(rootPath)".ansi(.brightBlack))
         print("Max depth: \(options.maxDepth)".ansi(.brightBlack))
         print(
-            "Safe mode: "
-                + (options.safe ? "ON".ansi(.yellow) : "off".ansi(.brightBlack))
+            "Local changes: "
+                + (options.discardLocalChanges ? "DISCARDED".ansi(.red) : "kept".ansi(.brightBlack))
         )
         print(
             "Dry run: "
@@ -162,7 +162,7 @@ public enum SwiftRenewRepositoriesCommand: BoundArgumentCommand {
 
         try await ObjectRenewer.update(
             objects: objects,
-            safe: options.safe,
+            discardLocalChanges: options.discardLocalChanges,
             record: options.record
         )
     }

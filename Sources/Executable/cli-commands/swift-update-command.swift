@@ -10,8 +10,8 @@ public enum SwiftUpdateCommand: RunnableArgumentCommand {
                 "Update and rebuild the current repo"
             ),
             flag(
-                "safe",
-                help: "Abort if dirty or diverged."
+                "discard-local-changes",
+                help: "Reset to upstream, discarding local commits and uncommitted changes. Without it, a dirty or diverged repository is left alone."
             ),
             arg(
                 "directory",
@@ -44,8 +44,8 @@ public enum SwiftUpdateCommand: RunnableArgumentCommand {
             object: RenewableObject(
                 path: directory.path
             ),
-            safe: try invocation.flag(
-                "safe"
+            discardLocalChanges: try invocation.flag(
+                "discard-local-changes"
             )
         )
     }

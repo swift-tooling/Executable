@@ -11,11 +11,11 @@ public struct ObjectRenewer: Sendable {
 
     public static func update(
         objects: [RenewableObject],
-        safe: Bool,
+        discardLocalChanges: Bool,
         record: Bool = false
     ) async throws {
         for obj in objects {
-            // try await check(object: obj, safe: safe)
+            // try await check(object: obj, discardLocalChanges: discardLocalChanges)
 
             // // quit early on ignore
             // let ignore = obj.ignore ?? false
@@ -28,7 +28,7 @@ public struct ObjectRenewer: Sendable {
             // }
 
             do {
-                try await check(object: obj, safe: safe, record: record)
+                try await check(object: obj, discardLocalChanges: discardLocalChanges, record: record)
             } catch let e as Shell.Error {
                 // concise summary
                 fputs("Failed updating \(obj.path): \(e)\n", stderr)
@@ -48,7 +48,7 @@ public struct ObjectRenewer: Sendable {
         public let directory: URL
     }
 
-    public static func check(object: RenewableObject, safe: Bool, record: Bool = false) async throws {
+    public static func check(object: RenewableObject, discardLocalChanges: Bool, record: Bool = false) async throws {
         let ignore = object.ignore ?? false
         if ignore {
             print("in: \(object.path)")
@@ -70,13 +70,13 @@ public struct ObjectRenewer: Sendable {
         let resolvedPaths = ResolvedPaths(expanded: expanded, directory: dirURL)
         try await check_upstream(
             object: object,
-            safe: safe,
+            discardLocalChanges: discardLocalChanges,
             resolvedPaths: resolvedPaths
         )
 
         try await check_compiled(
             object: object,
-            safe: safe,
+            discardLocalChanges: discardLocalChanges,
             record: record,
             resolvedPaths: resolvedPaths
         )
@@ -90,7 +90,7 @@ public struct ObjectRenewer: Sendable {
 
     internal static func check_upstream(
         object: RenewableObject,
-        safe: Bool,
+        discardLocalChanges: Bool,
         resolvedPaths: ResolvedPaths
     ) async throws {
         guard object.criteria.upstream else { return }
@@ -107,11 +107,10 @@ public struct ObjectRenewer: Sendable {
         printi("Upstream: \(remote)/\(branch)  (ahead=\(div.ahead), behind=\(div.behind))")
 
         if try await GitRepo.isDirty(resolvedPaths.directory) {
-            let severity: ANSIColor = safe ? .red : .yellow
+            let severity: ANSIColor = discardLocalChanges ? .yellow : .red
             printi("Working tree is dirty.".ansi(severity))
 
-            if safe {
-                printi("Safe mode enabled in run".ansi(.yellow))
+            if !discardLocalChanges {
                 space()
                 printi("Aborting to avoid losing changes.".ansi(.red))
                 printi("Hint: commit/stash or run: git reset --hard && git pull --ff-only \(remote) \(branch)")
@@ -119,16 +118,16 @@ public struct ObjectRenewer: Sendable {
                 printi("Leaving repository scope")
                 return
             } else {
-                printi("No '--safe' flag enabled, proceeding compile.".ansi(.cyan))
+                printi("--discard-local-changes: resetting to upstream.".ansi(.cyan))
             }
         }
 
         // If remote changed OR we differ from upstream in any way, make local == upstream
         if isOutdated || div.ahead > 0 || div.behind > 0 {
-            if div.ahead > 0 && safe {
-                // Preserve prior safe behavior: don’t drop local commits in safe mode
+            if div.ahead > 0 && !discardLocalChanges {
+                // Local commits are only dropped when asked for explicitly.
                 printi("Branch has diverged (ahead \(div.ahead), behind \(div.behind)).".ansi(.red))
-                printi("Safe mode: not discarding local commits automatically.")
+                printi("Not discarding local commits (no --discard-local-changes).")
                 space()
                 printi("To preserve local history: rebase your local commits onto upstream:")
                 printi(
@@ -136,9 +135,9 @@ public struct ObjectRenewer: Sendable {
                     .ansi(.cyan),
                     times: 2
                 )
-                printi("To reset local changes to upstream: re-run without --safe, or do:")
+                printi("To reset local changes to upstream: re-run with --discard-local-changes, or do:")
                 printi(
-                    "updater (no --safe flag)"
+                    "sbm update --discard-local-changes"
                     .ansi(.cyan),
                     times: 2
                 )
@@ -158,7 +157,7 @@ public struct ObjectRenewer: Sendable {
 
     internal static func check_compiled(
         object: RenewableObject,
-        safe: Bool,
+        discardLocalChanges: Bool,
         record: Bool = false,
         resolvedPaths: ResolvedPaths
     ) async throws {
