@@ -82,18 +82,23 @@ public enum BuildRecord {
             .appendingPathComponent(Build.Config(mode: mode).buildDirComponent, isDirectory: true)
     }
 
+    /// `identity` is nil outside a git repository (a deployed tree synced without `.git`):
+    /// the source fingerprint is then still recorded, so `sbm rb` there knows what is current.
     public static func write(
         products: [String],
         project: URL,
         mode: Build.Config.Mode,
-        identity: BuildIdentity?
+        identity: BuildIdentity?,
+        source: String? = nil
     ) throws {
         let directory = directory(project: project, mode: mode)
+        let identityLines = identity?.metadataLines
+            ?? (source.map { ["Source=\($0)"] } ?? [])
         let content = ([
             "ProjectRootPath=\(project.path)",
             "BuildType=\(Build.Config(mode: mode).buildDirComponent)",
             "BuiltAt=\(ISO8601DateFormatter().string(from: Date()))",
-        ] + (identity?.metadataLines ?? [])).joined(separator: "\n")
+        ] + identityLines).joined(separator: "\n")
         for product in products {
             try FileWriter(directory.appendingPathComponent("\(product).metadata"))
                 .write(content, options: .overwriteWithoutBackup)

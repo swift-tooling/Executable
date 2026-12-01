@@ -45,6 +45,25 @@ extension ExecutableTestSuite {
             try Expect.equal(try await SourceFingerprint.compute(package: fixture.a), before, "only the package's own source counts")
         }
 
+        Test("a build outside git (a deployed tree synced without .git) still records its fingerprint") {
+            let fixture = try MonorepoFixture()
+            defer { fixture.remove() }
+            let source = try await SourceFingerprint.compute(package: fixture.a)
+
+            try BuildRecord.write(
+                products: ["A"],
+                project: fixture.a,
+                mode: .release,
+                identity: nil,
+                source: source.value
+            )
+
+            let records = BuildRecord.directory(project: fixture.a, mode: .release)
+            let metadata = try ProductMetadata.read(product: "A", in: records)
+            try Expect.equal(metadata?.source, source.value, "Source= is written without a git identity")
+            try Expect.equal(metadata?.commit, nil, "and no commit is claimed")
+        }
+
         Test("the same files give the same fingerprint at another path, as after an rsync") {
             let fixture = try MonorepoFixture()
             defer { fixture.remove() }

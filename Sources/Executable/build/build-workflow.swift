@@ -277,7 +277,8 @@ public extension Build {
                 products: plan.selectedProductNames,
                 project: plan.request.project,
                 mode: plan.request.config.mode,
-                identity: identity
+                identity: identity,
+                source: source?.value
             )
             metadataPaths += plan.selectedProductNames.map {
                 records.appendingPathComponent("\($0).metadata").path
