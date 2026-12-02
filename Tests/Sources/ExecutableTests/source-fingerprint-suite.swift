@@ -32,6 +32,32 @@ extension ExecutableTestSuite {
             try Expect.notEqual(try await SourceFingerprint.compute(package: fixture.b).value, b0.value, "a change in the shared library changes B")
         }
 
+        Test("a library's declared inputs (data read at run time) rebuild it and every package depending on it") {
+            let fixture = try MonorepoFixture()
+            defer { fixture.remove() }
+            try fixture.write("data/site/reviews.json", "{\"reviews\":[]}\n")
+            try fixture.write("data/other.txt", "unrelated\n")
+
+            let before = try await SourceFingerprint.compute(package: fixture.a)
+            try fixture.write("lib/Shared/package.frame", "import Executable;\n\nlet package: Package = .{ .inputs = [\"../../data/site\"] };\n")
+            let declared = try await SourceFingerprint.compute(package: fixture.a)
+            try Expect.notEqual(declared.value, before.value, "declaring an input adds its files")
+            try Expect.equal(declared.inputs.last?.lastPathComponent, "site", "the declared directory is an input")
+
+            try fixture.write("data/site/reviews.json", "{\"reviews\":[1]}\n")
+            let a1 = try await SourceFingerprint.compute(package: fixture.a)
+            try Expect.notEqual(a1.value, declared.value, "a change in the declared directory changes a package depending on the library")
+            try Expect.notEqual(try await SourceFingerprint.compute(package: fixture.b).value, declared.value, "and every other dependent")
+
+            try fixture.write("data/other.txt", "still unrelated\n")
+            try Expect.equal(try await SourceFingerprint.compute(package: fixture.a), a1, "files beside the declared directory still do not count")
+
+            try fixture.write("lib/Shared/package.frame", "import Executable;\n\nlet package: Package = .{ .inputs = [\"../../missing\"] };\n")
+            try await Expect.throwsError("a declared input that does not exist fails instead of silently not counting") {
+                _ = try await SourceFingerprint.compute(package: fixture.a)
+            }
+        }
+
         Test("build output, hidden entries and nested packages are not source") {
             let fixture = try MonorepoFixture()
             defer { fixture.remove() }

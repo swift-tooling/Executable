@@ -135,7 +135,8 @@ public enum PackageFrame {
             mode: package.mode,
             wipe: package.wipe.map { .init(above: $0.above) },
             sign: package.signing.map(SignFields.init),
-            ignore: package.ignore ? true : nil
+            ignore: package.ignore ? true : nil,
+            inputs: package.inputs.isEmpty ? nil : package.inputs
         ))
     }
 
@@ -178,7 +179,8 @@ public enum PackageFrame {
         return .init(buildArguments: arguments, deployProducts: fields.deploy?.products, mode: fields.mode,
                      wipe: fields.wipe.map { .init(above: $0.above) },
                      signing: try fields.sign.map { try $0.signing() },
-                     ignore: fields.ignore ?? false)
+                     ignore: fields.ignore ?? false,
+                     inputs: fields.inputs ?? [])
     }
 
     private static func configuration(_ fields: TestsFields) -> TestConfiguration {
@@ -201,6 +203,7 @@ extension PackageFrame {
         let wipe: WipeFields?
         let sign: SignFields?
         let ignore: Bool?
+        let inputs: [String]?
 
         init(
             build: BuildFields?,
@@ -208,7 +211,8 @@ extension PackageFrame {
             mode: BuildMode?,
             wipe: WipeFields?,
             sign: SignFields?,
-            ignore: Bool? = nil
+            ignore: Bool? = nil,
+            inputs: [String]? = nil
         ) {
             self.build = build
             self.deploy = deploy
@@ -216,6 +220,7 @@ extension PackageFrame {
             self.wipe = wipe
             self.sign = sign
             self.ignore = ignore
+            self.inputs = inputs
         }
 
         static var frameSchema: Frame.Schema {
@@ -226,6 +231,7 @@ extension PackageFrame {
                 .init("wipe", .of(WipeFields.self)),
                 .init("sign", .of(SignFields.self)),
                 .init("ignore", .boolean, summary: "true: `sbm rr` never builds this package (a retired generation in a repository of many); `sbm build` by hand still does."),
+                .init("inputs", .array(.string), summary: "Directories relative to this package whose files count as its source although they are not Swift, such as data it reads at run time (\"../../sources\"). A change there rebuilds this package and every package depending on it."),
             ], summary: "How sbm builds and deploys the package beside this file: the `package` binding of package.frame.")
         }
     }

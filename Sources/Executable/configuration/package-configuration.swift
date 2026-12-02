@@ -19,6 +19,11 @@ public struct PackageConfiguration: Sendable, Equatable {
     public let signing: PackageSigning?
     /// `sbm rr` never builds this package (a retired generation); `sbm build` by hand still does.
     public let ignore: Bool
+    /// Directories, relative to the package, that are part of what it is built from although
+    /// they are not Swift source: data the product reads at run time, such as a site's
+    /// sources. Their files join the package's source fingerprint, so a change there makes
+    /// `sbm rr`/`sbm build -r` rebuild the package and every package depending on it.
+    public let inputs: [String]
 
     public init(
         buildArguments: [String] = [],
@@ -26,7 +31,8 @@ public struct PackageConfiguration: Sendable, Equatable {
         mode: BuildMode? = nil,
         wipe: WipePolicy? = nil,
         signing: PackageSigning? = nil,
-        ignore: Bool = false
+        ignore: Bool = false,
+        inputs: [String] = []
     ) {
         self.buildArguments = buildArguments
         self.deployProducts = deployProducts
@@ -34,6 +40,7 @@ public struct PackageConfiguration: Sendable, Equatable {
         self.wipe = wipe
         self.signing = signing
         self.ignore = ignore
+        self.inputs = inputs
     }
 
     /// Products a plain `sbm build` builds without deploying them: the `--products` in

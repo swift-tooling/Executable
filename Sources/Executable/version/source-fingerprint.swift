@@ -63,7 +63,9 @@ public struct SourceFingerprint: Sendable, Equatable, CustomStringConvertible {
 
     // MARK: - Inputs
 
-    /// The package and its local path dependencies, recursively, each once.
+    /// The package and its local path dependencies, recursively, each once, and the
+    /// directories each of them declares as `.inputs` in its package.frame (data it reads
+    /// at run time). Declared inputs are hashed, not searched for dependencies.
     static func inputs(
         of package: URL
     ) async throws -> [URL] {
@@ -80,9 +82,37 @@ public struct SourceFingerprint: Sendable, Equatable, CustomStringConvertible {
 
             result.append(next)
             pending += try await localDependencies(of: next)
+
+            for input in try declaredInputs(of: next) where seen.insert(input.path).inserted {
+                result.append(input)
+            }
         }
 
         return result
+    }
+
+    /// `.inputs` of the package.frame in `package`, resolved against it. A declared
+    /// directory that does not exist is an error: it would silently stop counting.
+    static func declaredInputs(
+        of package: URL
+    ) throws -> [URL] {
+        guard let configuration = try PackageFrame.package(in: package) else {
+            return []
+        }
+
+        return try configuration.inputs.map { path in
+            let url = (path.hasPrefix("/")
+                ? URL(fileURLWithPath: path, isDirectory: true)
+                : package.appendingPathComponent(path, isDirectory: true))
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+
+            guard FileSystem.default.exists(url) else {
+                throw SourceFingerprintError.missingInput(url, package: package)
+            }
+
+            return url
+        }
     }
 
     /// Local path dependencies from `swift package dump-package`, cached in
@@ -232,11 +262,14 @@ public struct SourceFingerprint: Sendable, Equatable, CustomStringConvertible {
 
 public enum SourceFingerprintError: Error, LocalizedError, Sendable {
     case unreadable(URL)
+    case missingInput(URL, package: URL)
 
     public var errorDescription: String? {
         switch self {
         case .unreadable(let url):
             return "Cannot read \(url.path) for the source fingerprint"
+        case .missingInput(let url, let package):
+            return "\(package.path)/package.frame declares input \(url.path), which does not exist"
         }
     }
 }
