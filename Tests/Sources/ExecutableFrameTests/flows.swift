@@ -314,6 +314,88 @@ enum ExecutableFrameTests {
             )
         }
 
+        Test("an existing .deploy keeps moving to the machine's directory; the new fields are optional") {
+            guard case .package(let package) = try PackageFrame.parse(binary) else {
+                throw ExpectationError("binary declares a package")
+            }
+            try Expect.equal(package.deployMethod, .move, "no .method moves, as before")
+            try Expect.isNil(package.deployDestination, "no .destination: the machine's deploy directory")
+            let written = try PackageFrame.source(package)
+            try Expect.false(written.contains("method") || written.contains("destination"), "writing it back adds neither field")
+        }
+
+        Test(".deploy.method and .deploy.destination: copy, relative to the package, the flag still wins") {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("frame-deploy-\(UUID().uuidString)", isDirectory: true)
+            let project = root.appendingPathComponent("src/api/swift", isDirectory: true)
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try "import Executable;\n\nlet package: Package = .{ .deploy = .{ .products = [\"dataman\", \"mailer\"], .method = .copy, .destination = \"../../../bin\" } };\n"
+                .write(to: project.appendingPathComponent("package.frame"), atomically: true, encoding: .utf8)
+
+            let package = try Expect.notNil(try PackageFrame.package(in: project), "a package")
+            try Expect.equal(package.deployMethod, .copy, "the method")
+            try Expect.equal(package.deployDestination, "../../../bin", "the destination as written")
+
+            let request = try SwiftBuildCommand.projectDefaultRequest(from: project)
+            try Expect.true(request.deploy, "deploys")
+            try Expect.equal(request.deployMethod, .copy, "copies")
+            try Expect.equal(
+                request.destination.standardizedFileURL.resolvingSymlinksInPath().path,
+                root.appendingPathComponent("bin").standardizedFileURL.resolvingSymlinksInPath().path,
+                "relative to the package: the tree's root/bin"
+            )
+
+            let flagged = try SwiftBuildCommand.request(arguments: ["--destination", "/opt/elsewhere"], defaultProject: project)
+            try Expect.equal(flagged.destination.path, "/opt/elsewhere", "--destination wins")
+            try Expect.equal(flagged.deployMethod, .copy, "the method still from package.frame")
+
+            let back = try PackageFrame.source(package)
+            try Expect.true(back.contains(".copy") && back.contains("../../../bin"), "written back with both fields")
+        }
+
+        Test("copying keeps the build product, swaps the destination, leaves an identical binary alone") {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("deploy-copy-\(UUID().uuidString)", isDirectory: true)
+            let config = Build.Config(mode: .release)
+            let products = root.appendingPathComponent(".build/\(config.buildDirComponent)", isDirectory: true)
+            let destination = root.appendingPathComponent("bin", isDirectory: true)
+            try FileManager.default.createDirectory(at: products, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let built = products.appendingPathComponent("tool")
+            try "first".write(to: built, atomically: true, encoding: .utf8)
+
+            try Deploy.selected(from: root, config: config, to: destination, products: ["tool"], method: .copy)
+            let deployed = destination.appendingPathComponent("tool")
+            try Expect.equal(try String(contentsOf: deployed, encoding: .utf8), "first", "copied")
+            try Expect.true(FileManager.default.fileExists(atPath: built.path), ".build keeps the product")
+
+            let before = try FileManager.default.attributesOfItem(atPath: deployed.path)[.systemFileNumber] as? Int
+            try Deploy.selected(from: root, config: config, to: destination, products: ["tool"], method: .copy)
+            let same = try FileManager.default.attributesOfItem(atPath: deployed.path)[.systemFileNumber] as? Int
+            try Expect.equal(same, before, "an identical binary is left in place")
+
+            try "second".write(to: built, atomically: true, encoding: .utf8)
+            try Deploy.selected(from: root, config: config, to: destination, products: ["tool"], method: .copy)
+            try Expect.equal(try String(contentsOf: deployed, encoding: .utf8), "second", "a changed binary is swapped in")
+            let after = try FileManager.default.attributesOfItem(atPath: deployed.path)[.systemFileNumber] as? Int
+            try Expect.false(after == before, "by a rename: a new file, the old one untouched for a running process")
+            try Expect.false(
+                try FileManager.default.contentsOfDirectory(atPath: destination.path).contains { $0.hasPrefix(".tool") },
+                "no staging file left behind"
+            )
+        }
+
+        Test("sbm rb: a package inside another package belongs to it") {
+            let api = URL(fileURLWithPath: "/server/staging/src/api/swift", isDirectory: true)
+            let dataman = URL(fileURLWithPath: "/server/staging/src/api/swift/dataman/v2", isDirectory: true)
+            let site = URL(fileURLWithPath: "/server/staging/src/api/swift-site/v1", isDirectory: true)
+            let packages = [api, dataman, site]
+            try Expect.equal(RecursiveBuild.enclosingPackage(of: dataman, among: packages)?.path, api.path, "the old service folder is part of the package")
+            try Expect.isNil(RecursiveBuild.enclosingPackage(of: api, among: packages), "the package itself is not")
+            try Expect.isNil(RecursiveBuild.enclosingPackage(of: site, among: packages), "a sibling whose name starts the same is not")
+        }
+
         Test("package.frame is a package or a test package, never neither or both") {
             try Expect.throwsError("no recognised binding") {
                 _ = try PackageFrame.parse("import Executable;\n\nlet build: Package = .{};\n")

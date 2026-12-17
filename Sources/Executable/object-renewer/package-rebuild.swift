@@ -92,9 +92,19 @@ public enum RecursiveBuild {
         var failed: [String] = []
         var current = 0
 
+        let packages = objects
+            .filter { $0.compilable != false }
+            .map { URL(fileURLWithPath: $0.path, isDirectory: true).standardizedFileURL }
+            .filter { (try? PackageFrame.package(in: $0)) != nil }
+
         for object in objects where object.compilable != false {
             let directory = URL(fileURLWithPath: object.path, isDirectory: true)
             let label = relative(directory, to: root)
+
+            if let outer = enclosingPackage(of: directory, among: packages) {
+                print("  part of  ".ansi(.brightBlack) + label.ansi(.brightBlack) + "  inside \(relative(outer, to: root))".ansi(.brightBlack))
+                continue
+            }
 
             switch try await PackageRebuild.decide(directory) {
             case .tests, .benchmarks, .unconfigured:
@@ -177,6 +187,21 @@ public enum RecursiveBuildError: Error, LocalizedError, Equatable {
 
         case .flagsWithRecursion(let names):
             "With -r each package builds as its own package.frame says; these flags do not apply: \(names.map { "--\($0)" }.joined(separator: ", "))."
+        }
+    }
+}
+
+extension RecursiveBuild {
+    /// The package whose directory holds `directory`, when there is one: a package inside
+    /// another (a service folder left behind after its services moved into one package)
+    /// is built by the outer package, never on its own.
+    public static func enclosingPackage(
+        of directory: URL,
+        among packages: [URL]
+    ) -> URL? {
+        let path = directory.standardizedFileURL.path
+        return packages.first { outer in
+            outer.path != path && path.hasPrefix(outer.path.hasSuffix("/") ? outer.path : outer.path + "/")
         }
     }
 }

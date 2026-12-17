@@ -11,6 +11,12 @@ public struct PackageConfiguration: Sendable, Equatable {
     public let buildArguments: [String]
     /// Executable products `sbm build` builds and deploys (unless `-l`); nil without a `.deploy` clause.
     public let deployProducts: [String]?
+    /// How deployed products get to their destination: moved out of `.build` (default), or
+    /// copied, so `.build` keeps them and the next build stays incremental.
+    public let deployMethod: DeployMethod
+    /// Where `.deploy` puts the products, relative to the package directory (`"../../../bin"`);
+    /// nil is the machine's deploy directory. `--destination` still wins.
+    public let deployDestination: String?
     /// Release when nil.
     public let mode: BuildMode?
     /// Wipe the caches after a build when they exceed a size.
@@ -28,6 +34,8 @@ public struct PackageConfiguration: Sendable, Equatable {
     public init(
         buildArguments: [String] = [],
         deployProducts: [String]? = nil,
+        deployMethod: DeployMethod = .move,
+        deployDestination: String? = nil,
         mode: BuildMode? = nil,
         wipe: WipePolicy? = nil,
         signing: PackageSigning? = nil,
@@ -36,11 +44,23 @@ public struct PackageConfiguration: Sendable, Equatable {
     ) {
         self.buildArguments = buildArguments
         self.deployProducts = deployProducts
+        self.deployMethod = deployMethod
+        self.deployDestination = deployDestination
         self.mode = mode
         self.wipe = wipe
         self.signing = signing
         self.ignore = ignore
         self.inputs = inputs
+    }
+
+    /// `deployDestination` resolved against the package directory.
+    public func deployDestination(
+        in project: URL
+    ) -> URL? {
+        deployDestination.map {
+            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true, relativeTo: project)
+                .standardizedFileURL
+        }
     }
 
     /// Products a plain `sbm build` builds without deploying them: the `--products` in
@@ -68,6 +88,8 @@ public struct PackageConfiguration: Sendable, Equatable {
         var arguments = (mode == .debug ? ["--debug"] : []) + buildArguments
         if let deployProducts {
             arguments += ["--products"] + deployProducts + ["--deploy"]
+            if deployMethod == .copy { arguments += ["(copy)"] }
+            if let deployDestination { arguments += ["--destination", deployDestination] }
         }
         if let signing {
             arguments += ["--sign", signing.identity.argumentValue]

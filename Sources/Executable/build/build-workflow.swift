@@ -294,6 +294,7 @@ public extension Build {
                 to: plan.request.destination,
                 products: plan.selectedProductNames,
                 perProductDestinations: plan.perProductDestinations,
+                method: plan.request.deployMethod,
                 identity: identity
             )
             metadataPaths = metadataRoots.map {

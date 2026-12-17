@@ -537,9 +537,12 @@ private extension SwiftBuildCommand {
             URL(fileURLWithPath: $0, isDirectory: true)
         } ?? defaultProject
 
-        let destination = (flags.destination ?? raw?.destination).map {
-            URL(fileURLWithPath: $0, isDirectory: true)
-        } ?? Build.defaultDeploymentDirectory
+        // the flag, then package.frame's typed destination (relative to the package), then
+        // a raw --destination in .build.arguments, then the machine's deploy directory
+        let destination = flags.destination.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? package?.deployDestination(in: project)
+            ?? raw?.destination.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? Build.defaultDeploymentDirectory
 
         guard !(flags.debug && flags.release) else {
             throw BuildFlagError.conflictingModes
@@ -589,6 +592,7 @@ private extension SwiftBuildCommand {
             ),
             destination: destination,
             deploy: deploy,
+            deployMethod: package?.deployMethod ?? .move,
             selection: .init(
                 products: Set(products),
                 legacyTargets: Set(many(flags.legacyTargets, raw?.legacyTargets)),

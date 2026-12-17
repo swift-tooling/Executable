@@ -78,6 +78,8 @@ public extension Build {
         public let config: Config
         public let destination: URL
         public let deploy: Bool
+        /// Move or copy the deployed products (`.deploy.method`).
+        public let deployMethod: DeployMethod
         public let selection: Selection
         public let signing: Signing
         public let source: Source
@@ -88,6 +90,7 @@ public extension Build {
             destination: URL = Build.defaultDeploymentDirectory,
             // deploy: Bool = true,
             deploy: Bool = false,
+            deployMethod: DeployMethod = .move,
             selection: Selection = .init(),
             signing: Signing = .init(),
             source: Source = .direct(arguments: [])
@@ -96,6 +99,7 @@ public extension Build {
             self.config = config
             self.destination = destination
             self.deploy = deploy
+            self.deployMethod = deployMethod
             self.selection = selection
             self.signing = signing
             self.source = source

@@ -131,7 +131,13 @@ public enum PackageFrame {
     public static func source(_ package: PackageConfiguration) throws -> String {
         try source("package", ofType: "Package", PackageFields(
             build: package.buildArguments.isEmpty ? nil : .init(arguments: package.buildArguments),
-            deploy: package.deployProducts.map { .init(products: $0) },
+            deploy: package.deployProducts.map {
+                .init(
+                    products: $0,
+                    method: package.deployMethod == .move ? nil : package.deployMethod,
+                    destination: package.deployDestination
+                )
+            },
             mode: package.mode,
             wipe: package.wipe.map { .init(above: $0.above) },
             sign: package.signing.map(SignFields.init),
@@ -176,7 +182,10 @@ public enum PackageFrame {
         if fields.sign != nil, arguments.contains(where: { $0.hasPrefix("--sign") }) {
             throw PackageFrameError.sign_twice
         }
-        return .init(buildArguments: arguments, deployProducts: fields.deploy?.products, mode: fields.mode,
+        return .init(buildArguments: arguments, deployProducts: fields.deploy?.products,
+                     deployMethod: fields.deploy?.method ?? .move,
+                     deployDestination: fields.deploy?.destination,
+                     mode: fields.mode,
                      wipe: fields.wipe.map { .init(above: $0.above) },
                      signing: try fields.sign.map { try $0.signing() },
                      ignore: fields.ignore ?? false,
@@ -307,11 +316,27 @@ extension PackageFrame {
 
     struct DeployFields: Codable, Sendable, FrameDescribable {
         let products: [String]
+        let method: DeployMethod?
+        let destination: String?
+
+        init(
+            products: [String],
+            method: DeployMethod? = nil,
+            destination: String? = nil
+        ) {
+            self.products = products
+            self.method = method
+            self.destination = destination
+        }
 
         static var frameSchema: Frame.Schema {
             .object([
                 .init("products", .array(.string), required: true,
                       summary: "Executable products `sbm build` builds and deploys to the deploy directory; at least one. -l keeps them in .build for one run."),
+                .init("method", .of(DeployMethod.self),
+                      summary: "How products get there: .move (default) takes them out of .build; .copy leaves .build intact, so the next build stays incremental."),
+                .init("destination", .string,
+                      summary: "Where they go, relative to this package (\"../../../bin\"); without it the machine's deploy directory (~/sbm-bin). --destination still wins."),
             ], summary: "What `sbm build` deploys; without it, nothing is deployed unless --deploy is given.")
         }
     }

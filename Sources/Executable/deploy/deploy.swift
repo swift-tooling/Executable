@@ -35,6 +35,7 @@ public enum Deploy {
         to defaultDestination: URL,
         products: [String],
         perProductDestinations: [String: URL] = [:],
+        method: DeployMethod = .move,
         identity: BuildIdentity? = nil
     ) throws {
         try ensureDir(
@@ -50,13 +51,24 @@ public enum Deploy {
                 destination
             )
 
-            try moveOne(
-                productName: productName,
-                from: projectDir,
-                config: config,
-                to: destination,
-                identity: identity
-            )
+            switch method {
+            case .move:
+                try moveOne(
+                    productName: productName,
+                    from: projectDir,
+                    config: config,
+                    to: destination,
+                    identity: identity
+                )
+            case .copy:
+                try copyOne(
+                    productName: productName,
+                    from: projectDir,
+                    config: config,
+                    to: destination,
+                    identity: identity
+                )
+            }
         }
     }
 
@@ -81,6 +93,59 @@ public enum Deploy {
             to: defaultDestination,
             products: targets,
             perProductDestinations: perTargetDestinations
+        )
+    }
+
+    /// Copies the product next to its destination and swaps it in with a rename, so a running
+    /// process keeps the file it started from and nobody sees a half-written binary. `.build`
+    /// keeps the product: the next build stays incremental. An identical binary already in place
+    /// is left alone (same bytes, nothing to restart).
+    private static func copyOne(
+        productName: String,
+        from projectDir: URL,
+        config: Build.Config,
+        to destinationRoot: URL,
+        identity: BuildIdentity?
+    ) throws {
+        let sourceURL = resolvedBuildProductURL(
+            productName: productName,
+            from: projectDir,
+            config: config
+        )
+        let destinationURL = destinationRoot.appendingPathComponent(productName)
+        let fileManager = FileManager.default
+
+        guard fileManager.fileExists(atPath: sourceURL.path) else {
+            throw DeployError.sourceMissing(sourceURL)
+        }
+
+        if fileManager.fileExists(atPath: destinationURL.path),
+           fileManager.contentsEqual(atPath: sourceURL.path, andPath: destinationURL.path) {
+            print("Unchanged ".ansi(.brightBlack) + productName.ansi(.bold) + " in \(destinationRoot.path)".ansi(.brightBlack))
+            return
+        }
+
+        print("")
+        print("Deploying ".ansi(.brightBlack) + productName.ansi(.bold) + " → \(destinationRoot.path) (copy)".ansi(.brightBlack))
+
+        let staging = destinationRoot.appendingPathComponent(".\(productName).sbm-copy")
+        if fileManager.fileExists(atPath: staging.path) {
+            try fileManager.removeItem(at: staging)
+        }
+        try fileManager.copyItem(at: sourceURL, to: staging)
+        if rename(staging.path, destinationURL.path) != 0 {
+            let code = errno
+            try? fileManager.removeItem(at: staging)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        print("Binary ".ansi(.brightBlack) + "placed at ".ansi(.brightBlack) + destinationURL.path.ansi(.bold, .brightBlack))
+
+        try writeMetadata(
+            for: productName,
+            projectDir: projectDir,
+            config: config,
+            destinationRoot: destinationRoot,
+            identity: identity
         )
     }
 
