@@ -9,15 +9,19 @@ public enum SwiftRun {
         public let product: String
         public let arguments: [String]
         public let mode: Build.Config.Mode
+        /// Set on the product's process, over the inherited environment.
+        public let environment: [String: String]
 
         public init(
             product: String,
             arguments: [String] = [],
-            mode: Build.Config.Mode = .debug
+            mode: Build.Config.Mode = .debug,
+            environment: [String: String] = [:]
         ) {
             self.product = product
             self.arguments = arguments
             self.mode = mode
+            self.environment = environment
         }
     }
 
@@ -115,9 +119,11 @@ public enum SwiftRun {
                 ] + request.arguments,
                 workingDirectory: packageDirectory,
                 environment: .inheritedUpdating(
-                    [
-                        "NSUnbufferedIO": "YES",
-                    ]
+                    request.environment.merging(
+                        [
+                            "NSUnbufferedIO": "YES",
+                        ]
+                    ) { _, fixed in fixed }
                 ),
                 io: .pipes,
                 outputLimit: options.outputLimit,

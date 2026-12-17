@@ -154,11 +154,13 @@ public enum Tests {
         }
     }
 
-    public static func execute(_ plan: Plan, output: TextSink = .standard) async throws {
+    /// Runs every product of `plan`; `environment` is set on each product's
+    /// process (`TESTFLOWS_CHANGED` for `sbm test --changed`).
+    public static func execute(_ plan: Plan, environment: [String: String] = [:], output: TextSink = .standard) async throws {
         for run in plan.runs {
             for product in run.products {
                 output.line("Running \(product)…")
-                let result = try await SwiftRun.run(.init(product: product, mode: run.mode), at: run.package)
+                let result = try await SwiftRun.run(.init(product: product, mode: run.mode, environment: environment), at: run.package)
                 if !result.stdoutText.isEmpty { output.write(result.stdoutText) }
                 if !result.stderrText.isEmpty { output.write(result.stderrText, to: .error) }
                 guard result.isSuccess else {

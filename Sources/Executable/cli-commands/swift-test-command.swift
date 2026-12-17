@@ -29,6 +29,12 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         @Opt("product", help: "Run one product.")
         public var product: String?
 
+        @Flag("changed", help: "Run only the flows the unpushed changes touch (TestFlows products with coverage; others run in full).")
+        public var changed: Bool
+
+        @Opt("since", help: "With --changed: compare with this ref instead of the upstream's merge base.")
+        public var since: String?
+
         @Group("tidy")
         public var tidy: SwiftTidyOptions
 
@@ -62,8 +68,17 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         let root = try options.project.map {
             URL(fileURLWithPath: $0, isDirectory: true)
         } ?? FileSystem.cwd()
-        try await run(at: root, selection: selection, kind: kind, steps: SwiftBuildSteps().with(options.tidy))
+        var environment: [String: String] = [:]
+        if options.changed || options.since != nil {
+            environment[changedEnvironmentKey] = options.since ?? "1"
+        }
+        try await run(at: root, selection: selection, kind: kind, steps: SwiftBuildSteps().with(options.tidy), environment: environment)
     }
+
+    /// What TestFlows reads to choose flows by the changed files
+    /// (`TestFlowArguments.changedEnvironmentKey`): `1` for the upstream's
+    /// merge base, else a ref.
+    static let changedEnvironmentKey = "TESTFLOWS_CHANGED"
 
     /// Runs the plan. With `steps` (the `test`/`bench` commands themselves), tidies the packages
     /// it ran in before and after, including their `.wipe.above`; build and pack pass none,
@@ -73,6 +88,7 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         selection: TestConfiguration.Selection,
         kind: Tests.Kind,
         steps: SwiftBuildSteps? = nil,
+        environment: [String: String] = [:],
         output: TextSink = .standard
     ) async throws {
         let plan = try await Tests.resolve(at: root, selection: selection, kind: kind)
@@ -86,7 +102,7 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         for run in plan.runs {
             output.line("\(run.package.appendingPathComponent("Package.swift").path): \(run.products.joined(separator: ", "))")
         }
-        try await Tests.execute(plan, output: output)
+        try await Tests.execute(plan, environment: environment, output: output)
         if let steps {
             try await SwiftBuildSteps.tidyAfter(packages, clean: steps.clean, wipe: steps.wipe, output: output)
         }
