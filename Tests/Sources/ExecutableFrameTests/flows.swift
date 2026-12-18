@@ -386,14 +386,106 @@ enum ExecutableFrameTests {
             )
         }
 
-        Test("sbm rb: a package inside another package belongs to it") {
+        Test("sbm rb: a package inside another belongs to it only when it holds one of its targets") {
             let api = URL(fileURLWithPath: "/server/staging/src/api/swift", isDirectory: true)
             let dataman = URL(fileURLWithPath: "/server/staging/src/api/swift/dataman/v2", isDirectory: true)
-            let site = URL(fileURLWithPath: "/server/staging/src/api/swift-site/v1", isDirectory: true)
+            let site = URL(fileURLWithPath: "/server/staging/src/api/swift/site/v1", isDirectory: true)
             let packages = [api, dataman, site]
-            try Expect.equal(RecursiveBuild.enclosingPackage(of: dataman, among: packages)?.path, api.path, "the old service folder is part of the package")
-            try Expect.isNil(RecursiveBuild.enclosingPackage(of: api, among: packages), "the package itself is not")
-            try Expect.isNil(RecursiveBuild.enclosingPackage(of: site, among: packages), "a sibling whose name starts the same is not")
+            let targets = [api.path: [URL(fileURLWithPath: "/server/staging/src/api/swift/dataman/v2/Sources/Dataman", isDirectory: true)]]
+            try Expect.equal(RecursiveBuild.enclosingPackage(of: dataman, among: packages, targets: targets)?.path, api.path, "the old service folder holds a target: part of the package")
+            try Expect.isNil(RecursiveBuild.enclosingPackage(of: site, among: packages, targets: targets), "the site only lives in a subfolder: built on its own")
+            try Expect.isNil(RecursiveBuild.enclosingPackage(of: api, among: packages, targets: targets), "the package itself is not")
+        }
+
+        Test("target directories from dump-package: explicit paths and the conventional folders") {
+            let package = URL(fileURLWithPath: "/p", isDirectory: true)
+            let dump = Data(#"{"targets":[{"name":"Dataman","type":"executable","path":"dataman/v2/Sources/Dataman"},{"name":"Core","type":"regular"},{"name":"CoreTests","type":"test"}]}"#.utf8)
+            let directories = try PackageTargetDirectories.parse(dump, package: package).map(\.path)
+            try Expect.equal(directories, ["/p/dataman/v2/Sources/Dataman", "/p/Sources/Core", "/p/Tests/CoreTests"], "paths")
+            try Expect.true(PackageTargetDirectories.holds(URL(fileURLWithPath: "/p/dataman/v2"), anyOf: [URL(fileURLWithPath: "/p/dataman/v2/Sources/Dataman")]), "holds a target below it")
+            try Expect.false(PackageTargetDirectories.holds(URL(fileURLWithPath: "/p/data"), anyOf: [URL(fileURLWithPath: "/p/dataman/v2/Sources/Dataman")]), "a name prefix is not a folder")
+        }
+
+        Test(".build.system: parsed, passed to swift build, optional") {
+            guard case .package(let native) = try PackageFrame.parse("import Executable;\n\nlet package: Package = .{ .build = .{ .system = .native } };\n") else {
+                throw ExpectationError("a package with a build system")
+            }
+            try Expect.equal(native.buildSystem, .native, "the system")
+            try Expect.equal(native.buildArguments, [], "no arguments needed beside it")
+            try Expect.equal(Build.Config(mode: .release, system: .native).buildArgs, ["build", "-c", "release", "--build-system", "native"], "passed to swift build")
+            try Expect.equal(Build.Config(mode: .release).buildArgs, ["build", "-c", "release"], "without it, the toolchain's default")
+            guard case .package(let plain) = try PackageFrame.parse(binary) else {
+                throw ExpectationError("binary declares a package")
+            }
+            try Expect.isNil(plain.buildSystem, "existing files: no system")
+            try Expect.true(try PackageFrame.source(native).contains(".native"), "written back")
+
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("frame-system-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try "import Executable;\n\nlet package: Package = .{ .build = .{ .system = .native }, .deploy = .{ .products = [\"tool\"] } };\n"
+                .write(to: root.appendingPathComponent("package.frame"), atomically: true, encoding: .utf8)
+            let request = try SwiftBuildCommand.projectDefaultRequest(from: root)
+            try Expect.equal(request.config.system, .native, "the request builds with it")
+        }
+
+        Test("a copy deploy that changes something keeps the whole previous set in <destination>.previous") {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("deploy-previous-\(UUID().uuidString)", isDirectory: true)
+            let config = Build.Config(mode: .release)
+            let products = root.appendingPathComponent(".build/\(config.buildDirComponent)", isDirectory: true)
+            let destination = root.appendingPathComponent("bin", isDirectory: true)
+            let previous = Deploy.previousDirectory(of: destination)
+            try FileManager.default.createDirectory(at: products, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            func build(_ name: String, _ text: String) throws { try text.write(to: products.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+            func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
+
+            try Expect.equal(previous.path, root.appendingPathComponent("bin.previous").standardizedFileURL.path, "beside bin")
+            try build("a", "a1"); try build("b", "b1")
+            try Deploy.selected(from: root, config: config, to: destination, products: ["a", "b"], method: .copy)
+            try Expect.false(FileManager.default.fileExists(atPath: previous.appendingPathComponent("a").path), "a first deploy has nothing to keep")
+
+            try build("a", "a2")
+            try Deploy.selected(from: root, config: config, to: destination, products: ["a", "b"], method: .copy)
+            try Expect.equal(try read(destination.appendingPathComponent("a")), "a2", "a replaced")
+            try Expect.equal(try read(previous.appendingPathComponent("a")), "a1", "a's previous kept")
+            try Expect.equal(try read(previous.appendingPathComponent("b")), "b1", "b kept too, unchanged: the whole set")
+
+            try Deploy.selected(from: root, config: config, to: destination, products: ["a", "b"], method: .copy)
+            try Expect.equal(try read(previous.appendingPathComponent("a")), "a1", "nothing changed: the previous set stays")
+        }
+
+        Test("the source fingerprint includes an absorbed service folder and leaves a separate nested package out") {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("fingerprint-absorb-\(UUID().uuidString)", isDirectory: true)
+            let svc = root.appendingPathComponent("svc/v1/Sources/Svc", isDirectory: true)
+            let site = root.appendingPathComponent("site/v1/Sources/Site", isDirectory: true)
+            try FileManager.default.createDirectory(at: svc, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: site, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try """
+                // swift-tools-version: 6.0
+                import PackageDescription
+                let package = Package(name: "api", targets: [.executableTarget(name: "Svc", path: "svc/v1/Sources/Svc")])
+                """.write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+            for (dir, name) in [(root.appendingPathComponent("svc/v1"), "svc"), (root.appendingPathComponent("site/v1"), "site")] {
+                try """
+                    // swift-tools-version: 6.0
+                    import PackageDescription
+                    let package = Package(name: "\(name)")
+                    """.write(to: dir.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+            }
+            try "print(1)".write(to: svc.appendingPathComponent("main.swift"), atomically: true, encoding: .utf8)
+            try "print(1)".write(to: site.appendingPathComponent("main.swift"), atomically: true, encoding: .utf8)
+
+            let first = try await SourceFingerprint.compute(package: root)
+            try "print(2)".write(to: site.appendingPathComponent("main.swift"), atomically: true, encoding: .utf8)
+            let siteChanged = try await SourceFingerprint.compute(package: root)
+            try Expect.equal(siteChanged.value, first.value, "the separate package's change is not the api's")
+            try "print(2)".write(to: svc.appendingPathComponent("main.swift"), atomically: true, encoding: .utf8)
+            let svcChanged = try await SourceFingerprint.compute(package: root)
+            try Expect.false(svcChanged.value == first.value, "the absorbed service folder's change is")
         }
 
         Test("package.frame is a package or a test package, never neither or both") {

@@ -588,7 +588,8 @@ private extension SwiftBuildCommand {
         return Build.Request(
             project: project,
             config: .init(
-                mode: debug ? .debug : .release
+                mode: debug ? .debug : .release,
+                system: package?.buildSystem
             ),
             destination: destination,
             deploy: deploy,

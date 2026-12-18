@@ -36,6 +36,9 @@ public struct SourceFingerprint: Sendable, Equatable, CustomStringConvertible {
         // still gets a short relative label.
         let package = package.resolvingSymlinksInPath().standardizedFileURL
         let inputs = try await Self.inputs(of: package)
+        // a nested package holding one of this package's targets is part of it (see
+        // PackageTargetDirectories); other nested packages stay out
+        let targets = try await PackageTargetDirectories.of(package)
 
         var lines: [String] = []
 
@@ -45,6 +48,7 @@ public struct SourceFingerprint: Sendable, Equatable, CustomStringConvertible {
                 directory: input,
                 root: input,
                 label: label,
+                absorbing: input == package ? targets : [],
                 into: &lines
             )
         }
@@ -198,6 +202,7 @@ public struct SourceFingerprint: Sendable, Equatable, CustomStringConvertible {
         directory: URL,
         root: URL,
         label: String,
+        absorbing targets: [URL] = [],
         into lines: inout [String]
     ) throws {
         let entries = try FileSystem.default.directory.entries(directory)
@@ -214,10 +219,11 @@ public struct SourceFingerprint: Sendable, Equatable, CustomStringConvertible {
             switch entry.kind {
             case .directory:
                 let nestedManifest = entry.url.appendingPathComponent("Package.swift")
-                if FileSystem.default.exists(nestedManifest) {
+                if FileSystem.default.exists(nestedManifest),
+                   !PackageTargetDirectories.holds(entry.url, anyOf: targets) {
                     continue
                 }
-                try collect(directory: entry.url, root: root, label: label, into: &lines)
+                try collect(directory: entry.url, root: root, label: label, absorbing: targets, into: &lines)
 
             case .file, .symlink:
                 // A symlink is read through (what the compiler sees); a dangling one hashes as empty.

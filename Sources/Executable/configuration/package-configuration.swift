@@ -19,6 +19,8 @@ public struct PackageConfiguration: Sendable, Equatable {
     public let deployDestination: String?
     /// Release when nil.
     public let mode: BuildMode?
+    /// SwiftPM's build system (`.build.system`); nil is the toolchain's default.
+    public let buildSystem: BuildSystem?
     /// Wipe the caches after a build when they exceed a size.
     public let wipe: WipePolicy?
     /// How `sbm build` signs the products it builds (unless `--sign` or `--ignore-frame`); nil leaves them unsigned.
@@ -37,6 +39,7 @@ public struct PackageConfiguration: Sendable, Equatable {
         deployMethod: DeployMethod = .move,
         deployDestination: String? = nil,
         mode: BuildMode? = nil,
+        buildSystem: BuildSystem? = nil,
         wipe: WipePolicy? = nil,
         signing: PackageSigning? = nil,
         ignore: Bool = false,
@@ -47,6 +50,7 @@ public struct PackageConfiguration: Sendable, Equatable {
         self.deployMethod = deployMethod
         self.deployDestination = deployDestination
         self.mode = mode
+        self.buildSystem = buildSystem
         self.wipe = wipe
         self.signing = signing
         self.ignore = ignore
@@ -86,6 +90,7 @@ public struct PackageConfiguration: Sendable, Equatable {
     /// Deploying follows `.deploy`, not these.
     public var flaglessArguments: [String]? {
         var arguments = (mode == .debug ? ["--debug"] : []) + buildArguments
+            + (buildSystem.map { ["(\($0.rawValue) build system)"] } ?? [])
         if let deployProducts {
             arguments += ["--products"] + deployProducts + ["--deploy"]
             if deployMethod == .copy { arguments += ["(copy)"] }

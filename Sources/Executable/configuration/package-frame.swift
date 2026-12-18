@@ -130,7 +130,9 @@ public enum PackageFrame {
 
     public static func source(_ package: PackageConfiguration) throws -> String {
         try source("package", ofType: "Package", PackageFields(
-            build: package.buildArguments.isEmpty ? nil : .init(arguments: package.buildArguments),
+            build: package.buildArguments.isEmpty && package.buildSystem == nil
+                ? nil
+                : .init(arguments: package.buildArguments.isEmpty ? nil : package.buildArguments, system: package.buildSystem),
             deploy: package.deployProducts.map {
                 .init(
                     products: $0,
@@ -179,6 +181,7 @@ public enum PackageFrame {
             throw PackageFrameError.empty_deploy
         }
         let arguments = fields.build?.arguments ?? []
+        let system = fields.build?.system
         if fields.sign != nil, arguments.contains(where: { $0.hasPrefix("--sign") }) {
             throw PackageFrameError.sign_twice
         }
@@ -186,6 +189,7 @@ public enum PackageFrame {
                      deployMethod: fields.deploy?.method ?? .move,
                      deployDestination: fields.deploy?.destination,
                      mode: fields.mode,
+                     buildSystem: system,
                      wipe: fields.wipe.map { .init(above: $0.above) },
                      signing: try fields.sign.map { try $0.signing() },
                      ignore: fields.ignore ?? false,
@@ -305,11 +309,21 @@ extension PackageFrame {
     }
 
     struct BuildFields: Codable, Sendable, FrameDescribable {
-        let arguments: [String]
+        let arguments: [String]?
+        let system: BuildSystem?
+
+        init(
+            arguments: [String]?,
+            system: BuildSystem? = nil
+        ) {
+            self.arguments = arguments
+            self.system = system
+        }
 
         static var frameSchema: Frame.Schema {
             .object([
-                .init("arguments", .array(.string), required: true, summary: "Raw sbm build flags `sbm build` starts from; prefer typed fields. This run's flags override them per field."),
+                .init("arguments", .array(.string), summary: "Raw sbm build flags `sbm build` starts from; prefer typed fields. This run's flags override them per field."),
+                .init("system", .of(BuildSystem.self), summary: "SwiftPM's build system: .native or .swiftbuild (swift build --build-system); without it the toolchain's default. Switching rebuilds the package once."),
             ], summary: "How `sbm build` builds.")
         }
     }

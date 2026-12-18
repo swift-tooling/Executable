@@ -96,12 +96,17 @@ public enum RecursiveBuild {
             .filter { $0.compilable != false }
             .map { URL(fileURLWithPath: $0.path, isDirectory: true).standardizedFileURL }
             .filter { (try? PackageFrame.package(in: $0)) != nil }
+        // target directories only of packages that hold another package
+        var targets: [String: [URL]] = [:]
+        for outer in packages where packages.contains(where: { $0 != outer && $0.path.hasPrefix(outer.path + "/") }) {
+            targets[outer.path] = (try? await PackageTargetDirectories.of(outer)) ?? []
+        }
 
         for object in objects where object.compilable != false {
             let directory = URL(fileURLWithPath: object.path, isDirectory: true)
             let label = relative(directory, to: root)
 
-            if let outer = enclosingPackage(of: directory, among: packages) {
+            if let outer = enclosingPackage(of: directory, among: packages, targets: targets) {
                 print("  part of  ".ansi(.brightBlack) + label.ansi(.brightBlack) + "  inside \(relative(outer, to: root))".ansi(.brightBlack))
                 continue
             }
@@ -192,16 +197,20 @@ public enum RecursiveBuildError: Error, LocalizedError, Equatable {
 }
 
 extension RecursiveBuild {
-    /// The package whose directory holds `directory`, when there is one: a package inside
-    /// another (a service folder left behind after its services moved into one package)
-    /// is built by the outer package, never on its own.
+    /// The package that `directory` belongs to, when there is one: an enclosing package one of
+    /// whose targets lies inside it (a service folder left behind after its services moved into
+    /// one package). Such a package is built by the outer one, never on its own. A package that
+    /// only lives in a subfolder of another (the site service inside `api/swift`) is not.
     public static func enclosingPackage(
         of directory: URL,
-        among packages: [URL]
+        among packages: [URL],
+        targets: [String: [URL]]
     ) -> URL? {
         let path = directory.standardizedFileURL.path
         return packages.first { outer in
-            outer.path != path && path.hasPrefix(outer.path.hasSuffix("/") ? outer.path : outer.path + "/")
+            outer.path != path
+                && path.hasPrefix(outer.path.hasSuffix("/") ? outer.path : outer.path + "/")
+                && PackageTargetDirectories.holds(directory, anyOf: targets[outer.path] ?? [])
         }
     }
 }

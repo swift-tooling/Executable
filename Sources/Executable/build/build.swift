@@ -14,12 +14,18 @@ public enum Build {
         }
 
         public let mode: Mode
+        /// `--build-system`; nil is the toolchain's default.
+        public let system: BuildSystem?
 
-        public init(mode: Mode) {
+        public init(mode: Mode, system: BuildSystem? = nil) {
             self.mode = mode
+            self.system = system
         }
 
-        public var buildArgs: [String] { mode == .debug ? ["build","-c","debug"] : ["build","-c","release"] }
+        public var buildArgs: [String] {
+            (mode == .debug ? ["build","-c","debug"] : ["build","-c","release"])
+                + (system.map { ["--build-system", $0.rawValue] } ?? [])
+        }
         public var buildDirComponent: String { mode == .debug ? "debug" : "release" }
     }
 

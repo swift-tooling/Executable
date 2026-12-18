@@ -42,6 +42,24 @@ public enum Deploy {
             defaultDestination
         )
 
+        if method == .copy {
+            // per destination: when any of its products is about to change, keep the whole
+            // current set beside it first (`<destination>.previous`), so the previous set can
+            // be started again as one
+            var byDestination: [URL: [String]] = [:]
+            for productName in products {
+                byDestination[perProductDestinations[productName] ?? defaultDestination, default: []].append(productName)
+            }
+            for (destination, names) in byDestination {
+                let changing = names.contains { name in
+                    !unchanged(productName: name, from: projectDir, config: config, to: destination)
+                }
+                if changing {
+                    try keepPrevious(names, in: destination)
+                }
+            }
+        }
+
         for productName in products {
             let destination =
                 perProductDestinations[productName]
@@ -94,6 +112,61 @@ public enum Deploy {
             products: targets,
             perProductDestinations: perTargetDestinations
         )
+    }
+
+    /// `<destination>.previous`: where a copy deploy keeps the set it replaces.
+    public static func previousDirectory(
+        of destination: URL
+    ) -> URL {
+        let destination = destination.standardizedFileURL
+        return destination
+            .deletingLastPathComponent()
+            .appendingPathComponent(destination.lastPathComponent + ".previous", isDirectory: true)
+    }
+
+    /// Whether the deployed binary already has the build product's bytes.
+    private static func unchanged(
+        productName: String,
+        from projectDir: URL,
+        config: Build.Config,
+        to destinationRoot: URL
+    ) -> Bool {
+        let source = resolvedBuildProductURL(productName: productName, from: projectDir, config: config)
+        let destination = destinationRoot.appendingPathComponent(productName)
+        let fileManager = FileManager.default
+        return fileManager.fileExists(atPath: destination.path)
+            && fileManager.contentsEqual(atPath: source.path, andPath: destination.path)
+    }
+
+    /// The current binaries of `names` in `destination`, hard-linked into
+    /// `<destination>.previous` (no copy, no extra disk): the set as it was before this deploy.
+    /// A product not deployed yet has no previous version, and loses a stale one.
+    private static func keepPrevious(
+        _ names: [String],
+        in destination: URL
+    ) throws {
+        let fileManager = FileManager.default
+        let previous = previousDirectory(of: destination)
+        try ensureDir(previous)
+        for name in names {
+            let current = destination.appendingPathComponent(name)
+            let kept = previous.appendingPathComponent(name)
+            if fileManager.fileExists(atPath: kept.path) {
+                try fileManager.removeItem(at: kept)
+            }
+            if fileManager.fileExists(atPath: current.path) {
+                try fileManager.linkItem(at: current, to: kept)
+            }
+            let metadata = destination.appendingPathComponent("\(name).metadata")
+            let keptMetadata = previous.appendingPathComponent("\(name).metadata")
+            if fileManager.fileExists(atPath: keptMetadata.path) {
+                try fileManager.removeItem(at: keptMetadata)
+            }
+            if fileManager.fileExists(atPath: metadata.path) {
+                try fileManager.copyItem(at: metadata, to: keptMetadata)
+            }
+        }
+        print("Kept ".ansi(.brightBlack) + "\(names.count) previous binaries".ansi(.bold) + " in \(previous.path)".ansi(.brightBlack))
     }
 
     /// Copies the product next to its destination and swaps it in with a rename, so a running
