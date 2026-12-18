@@ -406,6 +406,24 @@ enum ExecutableFrameTests {
             try Expect.false(PackageTargetDirectories.holds(URL(fileURLWithPath: "/p/data"), anyOf: [URL(fileURLWithPath: "/p/dataman/v2/Sources/Dataman")]), "a name prefix is not a folder")
         }
 
+        Test("tests and benchmarks: .system parsed, written back, passed to the test runs") {
+            guard case .tests(let tests) = try PackageFrame.parse("import Executable;\n\nlet tests: Tests = .{ .primary = \"t_a\", .system = .native };\n") else {
+                throw ExpectationError("a test package with a build system")
+            }
+            try Expect.equal(tests.system, .native, "the system")
+            try Expect.equal(try PackageFrame.parse(PackageFrame.source(tests)), .tests(tests), "round-trips")
+            guard case .benchmarks(let benchmarks) = try PackageFrame.parse("import Executable;\n\nlet benchmarks: Benchmarks = .{ .primary = \"b_a\", .system = .native };\n") else {
+                throw ExpectationError("a benchmark package with a build system")
+            }
+            try Expect.equal(benchmarks.system, .native, "benchmarks too")
+            guard case .tests(let plain) = try PackageFrame.parse("import Executable;\n\nlet tests: Tests = .{ .primary = \"t_a\" };\n") else {
+                throw ExpectationError("a plain test package")
+            }
+            try Expect.isNil(plain.system, "existing files: no system")
+            try Expect.false(try PackageFrame.source(plain).contains("system"), "and none written")
+            try Expect.equal(SwiftRun.Request(product: "t_a", system: .native).system, .native, "reaches swift run")
+        }
+
         Test(".build.system: parsed, passed to swift build, optional") {
             guard case .package(let native) = try PackageFrame.parse("import Executable;\n\nlet package: Package = .{ .build = .{ .system = .native } };\n") else {
                 throw ExpectationError("a package with a build system")

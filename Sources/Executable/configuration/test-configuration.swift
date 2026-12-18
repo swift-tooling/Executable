@@ -11,6 +11,8 @@ public struct TestConfiguration: Codable, Sendable, Equatable {
     public let live: [String]
     /// Overrides the kind's default (tests debug, benchmarks release).
     public let mode: BuildMode?
+    /// `--build-system` for building and running the products; nil is the toolchain's default.
+    public let system: BuildSystem?
     /// Wipe the caches after a run when they exceed a size.
     public let wipe: WipePolicy?
 
@@ -20,6 +22,7 @@ public struct TestConfiguration: Codable, Sendable, Equatable {
         interactive: [String] = [],
         live: [String] = [],
         mode: BuildMode? = nil,
+        system: BuildSystem? = nil,
         wipe: WipePolicy? = nil
     ) {
         self.primary = primary
@@ -27,6 +30,7 @@ public struct TestConfiguration: Codable, Sendable, Equatable {
         self.interactive = interactive
         self.live = live
         self.mode = mode
+        self.system = system
         self.wipe = wipe
     }
 

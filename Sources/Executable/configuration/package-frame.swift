@@ -155,6 +155,7 @@ public enum PackageFrame {
             interactive: tests.interactive.isEmpty ? nil : tests.interactive,
             live: tests.live.isEmpty ? nil : tests.live,
             mode: tests.mode,
+            system: tests.system,
             wipe: tests.wipe.map { .init(above: $0.above) }
         ))
     }
@@ -165,6 +166,7 @@ public enum PackageFrame {
             groups: benchmarks.groups.isEmpty ? nil : benchmarks.groups,
             interactive: benchmarks.interactive.isEmpty ? nil : benchmarks.interactive,
             mode: benchmarks.mode,
+            system: benchmarks.system,
             wipe: benchmarks.wipe.map { .init(above: $0.above) }
         ))
     }
@@ -198,12 +200,12 @@ public enum PackageFrame {
 
     private static func configuration(_ fields: TestsFields) -> TestConfiguration {
         .init(primary: fields.primary, groups: fields.groups ?? [:], interactive: fields.interactive ?? [], live: fields.live ?? [], mode: fields.mode,
-              wipe: fields.wipe.map { .init(above: $0.above) })
+              system: fields.system, wipe: fields.wipe.map { .init(above: $0.above) })
     }
 
     private static func configuration(_ fields: BenchmarksFields) -> TestConfiguration {
         .init(primary: fields.primary, groups: fields.groups ?? [:], interactive: fields.interactive ?? [], mode: fields.mode,
-              wipe: fields.wipe.map { .init(above: $0.above) })
+              system: fields.system, wipe: fields.wipe.map { .init(above: $0.above) })
     }
 }
 
@@ -361,6 +363,7 @@ extension PackageFrame {
         let interactive: [String]?
         let live: [String]?
         let mode: BuildMode?
+        let system: BuildSystem?
         let wipe: WipeFields?
 
         static var frameSchema: Frame.Schema {
@@ -370,6 +373,7 @@ extension PackageFrame {
                 .init("interactive", .array(.string), summary: "Products that wait for input; `sbm test --all` skips them."),
                 .init("live", .array(.string), summary: "Products that reach real services (network, credentials); `sbm test --live` runs them, `--all` skips them."),
                 .init("mode", .of(BuildMode.self), summary: "How the products build and run: .debug (default) or .release."),
+                .init("system", .of(BuildSystem.self), summary: "SwiftPM's build system for building and running the products: .native or .swiftbuild; without it the toolchain's default."),
                 .init("wipe", .of(WipeFields.self)),
             ], summary: "The test products of the test package beside this file: the `tests` binding of package.frame.")
         }
@@ -380,6 +384,7 @@ extension PackageFrame {
         let groups: [String: [String]]?
         let interactive: [String]?
         let mode: BuildMode?
+        let system: BuildSystem?
         let wipe: WipeFields?
 
         static var frameSchema: Frame.Schema {
@@ -388,6 +393,7 @@ extension PackageFrame {
                 .init("groups", .init(.any, summary: "Named lists of benchmark products: .{ .hazard = [\"b_name_hazard\"] }.")),
                 .init("interactive", .array(.string), summary: "Products that wait for input; `sbm bench --all` skips them."),
                 .init("mode", .of(BuildMode.self), summary: "How the products build and run: .release (default) or .debug."),
+                .init("system", .of(BuildSystem.self), summary: "SwiftPM's build system for building and running the products: .native or .swiftbuild; without it the toolchain's default."),
                 .init("wipe", .of(WipeFields.self)),
             ], summary: "The benchmark products of the benchmark package beside this file, built in release: the `benchmarks` binding of package.frame.")
         }

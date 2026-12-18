@@ -9,6 +9,8 @@ public enum SwiftRun {
         public let product: String
         public let arguments: [String]
         public let mode: Build.Config.Mode
+        /// `--build-system`; nil is the toolchain's default.
+        public let system: BuildSystem?
         /// Set on the product's process, over the inherited environment.
         public let environment: [String: String]
 
@@ -16,11 +18,13 @@ public enum SwiftRun {
             product: String,
             arguments: [String] = [],
             mode: Build.Config.Mode = .debug,
+            system: BuildSystem? = nil,
             environment: [String: String] = [:]
         ) {
             self.product = product
             self.arguments = arguments
             self.mode = mode
+            self.system = system
             self.environment = environment
         }
     }
@@ -114,7 +118,8 @@ public enum SwiftRun {
                 arguments: [
                     "swift",
                     "run",
-                ] + (request.mode == .release ? ["-c", "release"] : []) + [
+                ] + (request.mode == .release ? ["-c", "release"] : [])
+                  + (request.system.map { ["--build-system", $0.rawValue] } ?? []) + [
                     request.product,
                 ] + request.arguments,
                 workingDirectory: packageDirectory,

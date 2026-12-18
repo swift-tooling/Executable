@@ -73,10 +73,13 @@ public enum Tests {
         public let package: URL
         public let products: [String]
         public let mode: Build.Config.Mode
-        public init(package: URL, products: [String], mode: Build.Config.Mode = .debug) {
+        /// `--build-system` from the test package's frame; nil is the toolchain's default.
+        public let system: BuildSystem?
+        public init(package: URL, products: [String], mode: Build.Config.Mode = .debug, system: BuildSystem? = nil) {
             self.package = package
             self.products = products
             self.mode = mode
+            self.system = system
         }
     }
 
@@ -160,7 +163,7 @@ public enum Tests {
         for run in plan.runs {
             for product in run.products {
                 output.line("Running \(product)…")
-                let result = try await SwiftRun.run(.init(product: product, mode: run.mode, environment: environment), at: run.package)
+                let result = try await SwiftRun.run(.init(product: product, mode: run.mode, system: run.system, environment: environment), at: run.package)
                 if !result.stdoutText.isEmpty { output.write(result.stdoutText) }
                 if !result.stderrText.isEmpty { output.write(result.stderrText, to: .error) }
                 guard result.isSuccess else {
@@ -215,7 +218,7 @@ private extension Tests {
                 availableProducts: available,
                 testPackage: true
             )
-            runs.append(Run(package: package.directory, products: products, mode: package.configuration.mode?.config ?? kind.mode))
+            runs.append(Run(package: package.directory, products: products, mode: package.configuration.mode?.config ?? kind.mode, system: package.configuration.system))
         }
         if case .product(let name) = selection, runs.isEmpty {
             throw TestConfiguration.ValidationError.undeclaredProduct(name)
@@ -232,6 +235,6 @@ private extension Tests {
     ) async throws -> Plan {
         let available = Set(try await Products.executableNames(in: project))
         let products = try configuration.selectedProducts(for: selection, availableProducts: available)
-        return Plan(project: project, runs: [Run(package: project, products: products, mode: configuration.mode?.config ?? .debug)])
+        return Plan(project: project, runs: [Run(package: project, products: products, mode: configuration.mode?.config ?? .debug, system: configuration.system)])
     }
 }
