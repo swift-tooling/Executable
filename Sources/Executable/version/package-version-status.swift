@@ -100,8 +100,11 @@ public struct PackageVersionStatus: Sendable {
     public static func inspect(
         at project: URL,
         configuration: PackageConfiguration,
-        deployedTo root: URL = Build.defaultDeploymentDirectory
+        deployedTo root: URL? = nil
     ) async throws -> PackageVersionStatus {
+        // where the products were installed: package.frame's .deploy.destination (relative
+        // to the package), else the machine's deploy directory
+        let root = root ?? configuration.deployDestination(in: project) ?? Build.defaultDeploymentDirectory
         let head = await BuildIdentity.current(at: project)
         let source = try? await SourceFingerprint.compute(package: project)
         let deployed = try (configuration.deployProducts ?? []).map { product in

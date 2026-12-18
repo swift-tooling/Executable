@@ -136,6 +136,24 @@ extension ExecutableTestSuite {
             let changed = try await PackageVersionStatus.inspect(at: fixture.a, configuration: package)
             try Expect.contains(changed.reason("A") ?? "", "source changed", "a later change makes it behind again")
         }
+
+        Test("a .deploy.destination package is checked against the metadata in its destination") {
+            let fixture = try MonorepoFixture()
+            defer { fixture.remove() }
+            let package = PackageConfiguration(deployProducts: ["A"], deployMethod: .copy, deployDestination: "../../exe")
+            let source = try await SourceFingerprint.compute(package: fixture.a)
+
+            let before = try await PackageVersionStatus.inspect(at: fixture.a, configuration: package)
+            try Expect.equal(before.reason("A"), "never built", "nothing installed in the destination yet")
+
+            try fixture.write("exe/A.metadata", "ProjectRootPath=\(fixture.a.path)\nBuildType=release\n")
+            try Expect.true(
+                try BuildRecord.recordSource(source.value, product: "A", in: fixture.root.appendingPathComponent("exe", isDirectory: true)),
+                "the fingerprint is recorded beside the installed binary"
+            )
+            let after = try await PackageVersionStatus.inspect(at: fixture.a, configuration: package)
+            try Expect.equal(after.behind, [], "read from the destination, not the machine's deploy directory")
+        }
     }
 }
 

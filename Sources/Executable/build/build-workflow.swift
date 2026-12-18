@@ -300,6 +300,18 @@ public extension Build {
             metadataPaths = metadataRoots.map {
                 $0.root.appendingPathComponent("\($0.product).metadata").path
             } + metadataPaths
+            // The deployed metadata carries the fingerprint too: without git (a synced tree)
+            // the identity is nil, and a copy deploy leaves an identical binary and its old
+            // metadata alone, so `sbm rb` would otherwise see these products as behind forever.
+            if let source {
+                for entry in metadataRoots {
+                    do {
+                        try BuildRecord.recordSource(source.value, product: entry.product, in: entry.root)
+                    } catch {
+                        print("Source not recorded for \(entry.product): \(error.localizedDescription)".ansi(.yellow))
+                    }
+                }
+            }
         }
 
         if let identity, !plan.selectedProductNames.isEmpty {
