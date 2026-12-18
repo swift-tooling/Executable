@@ -406,6 +406,19 @@ enum ExecutableFrameTests {
             try Expect.false(PackageTargetDirectories.holds(URL(fileURLWithPath: "/p/data"), anyOf: [URL(fileURLWithPath: "/p/dataman/v2/Sources/Dataman")]), "a name prefix is not a folder")
         }
 
+        Test("build outcome: .build/sbm/last-build says whether the last build succeeded") {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("outcome-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try Expect.isNil(try BuildOutcome.succeeded(project: root), "no build yet: no outcome")
+            try BuildOutcome.write(succeeded: false, project: root)
+            try Expect.equal(try BuildOutcome.succeeded(project: root), false, "a failed build")
+            let text = try String(contentsOf: BuildOutcome.file(project: root), encoding: .utf8)
+            try Expect.true(text.hasPrefix("Result=failed\n"), "the line the runtime reads: \(text)")
+            try BuildOutcome.write(succeeded: true, project: root)
+            try Expect.equal(try BuildOutcome.succeeded(project: root), true, "a later success replaces it")
+            try Expect.equal(BuildOutcome.file(project: root).path, root.appendingPathComponent(".build/sbm/last-build").path, "beside sbm's other records")
+        }
+
         Test("tests and benchmarks: .system parsed, written back, passed to the test runs") {
             guard case .tests(let tests) = try PackageFrame.parse("import Executable;\n\nlet tests: Tests = .{ .primary = \"t_a\", .system = .native };\n") else {
                 throw ExpectationError("a test package with a build system")

@@ -33,6 +33,13 @@ public enum SwiftBuildRecursivelyCommand: BoundArgumentCommand {
         )
         public var dryRun: Bool
 
+        @Opt(
+            "jobs",
+            short: "j",
+            help: "Build up to this many packages at once, each package's output printed when it finishes (default 1: one after another, output streamed)."
+        )
+        public var jobs: Int?
+
         public init() {}
     }
 
@@ -56,7 +63,8 @@ public enum SwiftBuildRecursivelyCommand: BoundArgumentCommand {
                 ? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
                 : URL(fileURLWithPath: (options.root as NSString).expandingTildeInPath, isDirectory: true),
             depth: options.depth,
-            dryRun: options.dryRun
+            dryRun: options.dryRun,
+            jobs: options.jobs
         )
     }
 }

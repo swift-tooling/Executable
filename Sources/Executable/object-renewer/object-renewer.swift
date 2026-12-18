@@ -291,6 +291,46 @@ public struct ObjectRenewer: Sendable {
         )
     }
 
+    /// A package build whose output was held back, for `sbm rb --jobs`.
+    public struct CapturedRun: Sendable {
+        public let succeeded: Bool
+        public let seconds: Double
+        public let stdout: Data
+        public let stderr: Data
+    }
+
+    /// `sbm` in `dirURL`, as `execute(in:)` runs it, with its output captured instead of
+    /// streamed, so several packages can build at once without mixing their lines.
+    public static func executeCaptured(in dirURL: URL) async -> CapturedRun {
+        let clock = ContinuousClock()
+        let started = clock.now
+        do {
+            let result = try await ProcessRunner().run(
+                .init(
+                    executable: .path("/bin/zsh"),
+                    arguments: ["-lc", "/usr/bin/env sbm"],
+                    workingDirectory: dirURL,
+                    io: .pipes,
+                    outputLimit: .max
+                )
+            )
+            let elapsed = started.duration(to: clock.now).components
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            if case .exited(0) = result.exit {
+                return .init(succeeded: true, seconds: seconds, stdout: result.stdout, stderr: result.stderr)
+            }
+            return .init(succeeded: false, seconds: seconds, stdout: result.stdout, stderr: result.stderr)
+        } catch {
+            let elapsed = started.duration(to: clock.now).components
+            return .init(
+                succeeded: false,
+                seconds: Double(elapsed.seconds),
+                stdout: Data(),
+                stderr: Data("could not run sbm: \(error)\n".utf8)
+            )
+        }
+    }
+
     @discardableResult
     @_spi(Testing) public static func executeCommand(
         in dirURL: URL,

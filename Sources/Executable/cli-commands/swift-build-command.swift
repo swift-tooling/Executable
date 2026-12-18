@@ -177,6 +177,13 @@ public enum SwiftBuildCommand: BoundArgumentCommand {
         )
         public var dryRun: Bool
 
+        @Opt(
+            "jobs",
+            short: "j",
+            help: "With -r: build up to this many packages at once, each package's output printed when it finishes (default 1: one after another, output streamed)."
+        )
+        public var jobs: Int?
+
         @Group("tidy")
         public var tidy: SwiftTidyOptions
 
@@ -217,14 +224,18 @@ public enum SwiftBuildCommand: BoundArgumentCommand {
                     ? project
                     : URL(fileURLWithPath: (options.root as NSString).expandingTildeInPath, isDirectory: true),
                 depth: options.depth,
-                dryRun: options.dryRun
+                dryRun: options.dryRun,
+                jobs: options.jobs
             )
             return
         }
 
-        guard options.root.isEmpty, options.depth == nil, !options.dryRun else {
+        guard options.root.isEmpty, options.depth == nil, !options.dryRun, options.jobs == nil else {
             throw RecursiveBuildError.rootWithoutRecursion(
-                options.root.isEmpty ? (options.dryRun ? "--dry-run" : "--depth") : options.root
+                !options.root.isEmpty ? options.root
+                    : options.dryRun ? "--dry-run"
+                    : options.jobs != nil ? "--jobs"
+                    : "--depth"
             )
         }
 
@@ -403,7 +414,7 @@ extension SwiftBuildCommand {
     static func recursionForeignInput(
         _ invocation: ParsedInvocation
     ) -> [String] {
-        let allowed: Set<ParamName> = ["recursive", "root", "depth", "dry-run", "project"]
+        let allowed: Set<ParamName> = ["recursive", "root", "depth", "dry-run", "jobs", "project"]
         let given = Set(invocation.values.keys)
             .union(invocation.repeatedValues.keys)
             .union(invocation.flags.keys)

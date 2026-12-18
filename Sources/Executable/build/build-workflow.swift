@@ -286,6 +286,11 @@ public extension Build {
         } catch {
             print("Build record not written: \(error.localizedDescription)".ansi(.yellow))
         }
+        do {
+            try BuildOutcome.write(succeeded: true, project: plan.request.project)
+        } catch {
+            print("Build outcome not written: \(error.localizedDescription)".ansi(.yellow))
+        }
 
         if plan.request.deploy {
             try Deploy.selected(

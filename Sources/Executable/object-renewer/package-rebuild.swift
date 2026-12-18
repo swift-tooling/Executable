@@ -1,5 +1,6 @@
 import Foundation
 import plate
+import Terminal
 
 /// Whether a discovered package needs a build: the one decision `sbm rr`, its dry run and
 /// `sbm build -r` share. A package is behind when a product's recorded source fingerprint
@@ -71,9 +72,11 @@ public enum RecursiveBuild {
     public static func run(
         root: URL,
         depth: Int?,
-        dryRun: Bool
+        dryRun: Bool,
+        jobs: Int? = nil
     ) async throws {
         let root = root.standardizedFileURL
+        let jobs = max(1, jobs ?? 1)
         let objects = try ObjectRenewer.discover(
             under: root,
             maxDepth: depth ?? defaultDepth,
@@ -83,14 +86,16 @@ public enum RecursiveBuild {
         print("Build recursively".ansi(.bold))
         print("Root: \(root.path)".ansi(.brightBlack))
         print("Depth: \(depth ?? defaultDepth)".ansi(.brightBlack))
+        if jobs > 1 {
+            print("Jobs: \(jobs) packages at a time".ansi(.brightBlack))
+        }
         if dryRun {
             print("Dry run: ON".ansi(.yellow))
         }
         print()
 
-        var built: [String] = []
-        var failed: [String] = []
         var current = 0
+        var behind: [(directory: URL, label: String)] = []
 
         let packages = objects
             .filter { $0.compilable != false }
@@ -102,6 +107,7 @@ public enum RecursiveBuild {
             targets[outer.path] = (try? await PackageTargetDirectories.of(outer)) ?? []
         }
 
+        // first decide every package, then build the ones that are behind
         for object in objects where object.compilable != false {
             let directory = URL(fileURLWithPath: object.path, isDirectory: true)
             let label = relative(directory, to: root)
@@ -129,20 +135,7 @@ public enum RecursiveBuild {
                 for product in status.behind {
                     print("  build    ".ansi(.bold) + label + "  \(product): \(status.reason(product) ?? "unknown")".ansi(.brightBlack))
                 }
-
-                guard !dryRun else {
-                    continue
-                }
-
-                print()
-                do {
-                    try await ObjectRenewer.execute(in: directory)
-                    built.append(label)
-                } catch {
-                    print("  failed   ".ansi(.red, .bold) + label + "  \(error)".ansi(.brightBlack))
-                    failed.append(label)
-                }
-                print()
+                behind.append((directory, label))
             }
         }
 
@@ -152,6 +145,14 @@ public enum RecursiveBuild {
             return
         }
 
+        let outcomes = jobs > 1 && behind.count > 1
+            ? await buildConcurrently(behind, jobs: jobs)
+            : await buildInTurn(behind)
+
+        let built = outcomes.filter(\.succeeded).map(\.label)
+        let failed = outcomes.filter { !$0.succeeded }.map(\.label)
+
+        print()
         print("Built \(built.count), current \(current), failed \(failed.count).".ansi(.bold))
         for label in failed {
             print("  failed   ".ansi(.red) + label)
@@ -159,6 +160,83 @@ public enum RecursiveBuild {
 
         guard failed.isEmpty else {
             throw RecursiveBuildError.failures(failed)
+        }
+    }
+
+    struct Outcome: Sendable {
+        let label: String
+        let succeeded: Bool
+    }
+
+    /// One package after another, output streamed as it builds.
+    static func buildInTurn(
+        _ packages: [(directory: URL, label: String)]
+    ) async -> [Outcome] {
+        var outcomes: [Outcome] = []
+        for package in packages {
+            print("  building ".ansi(.bold) + package.label)
+            do {
+                try await ObjectRenewer.execute(in: package.directory)
+                outcomes.append(.init(label: package.label, succeeded: true))
+            } catch {
+                print("  failed   ".ansi(.red, .bold) + package.label + "  \(error)".ansi(.brightBlack))
+                recordFailure(package.directory)
+                outcomes.append(.init(label: package.label, succeeded: false))
+            }
+            print()
+        }
+        return outcomes
+    }
+
+    /// Up to `jobs` packages at once (each its own `sbm` process and its own `.build`); each
+    /// package's output is held back and printed in one block when it finishes.
+    static func buildConcurrently(
+        _ packages: [(directory: URL, label: String)],
+        jobs: Int
+    ) async -> [Outcome] {
+        await withTaskGroup(of: (Outcome, ObjectRenewer.CapturedRun).self) { group in
+            var pending = packages[...]
+            var outcomes: [Outcome] = []
+
+            func start(_ package: (directory: URL, label: String)) {
+                print("  building ".ansi(.bold) + package.label)
+                group.addTask {
+                    let run = await ObjectRenewer.executeCaptured(in: package.directory)
+                    return (Outcome(label: package.label, succeeded: run.succeeded), run)
+                }
+            }
+
+            for _ in 0..<jobs {
+                guard let next = pending.popFirst() else { break }
+                start(next)
+            }
+
+            for await (outcome, run) in group {
+                print()
+                print("── \(outcome.label): \(outcome.succeeded ? "built" : "failed") in \(String(format: "%.1f", run.seconds))s ".ansi(.bold, outcome.succeeded ? .green : .red))
+                if !run.stdout.isEmpty { Terminal.write(run.stdout, to: .standardOutput) }
+                if !run.stderr.isEmpty { Terminal.write(run.stderr, to: .standardError) }
+                if !outcome.succeeded {
+                    recordFailure(packages.first { $0.label == outcome.label }!.directory)
+                }
+                outcomes.append(outcome)
+                if let next = pending.popFirst() {
+                    start(next)
+                }
+            }
+            return outcomes
+        }
+    }
+
+    /// `.build/sbm/last-build` says failed: the runtime keeps the package's services running
+    /// rather than restart them onto new data beside their old binary.
+    static func recordFailure(
+        _ directory: URL
+    ) {
+        do {
+            try BuildOutcome.write(succeeded: false, project: directory)
+        } catch {
+            print("Build outcome not written: \(error.localizedDescription)".ansi(.yellow))
         }
     }
 
@@ -188,7 +266,7 @@ public enum RecursiveBuildError: Error, LocalizedError, Equatable {
             "\(packages.count) package(s) failed to build: \(packages.joined(separator: ", "))."
 
         case .rootWithoutRecursion(let value):
-            "'\(value)' is not a command; a root, --depth and --dry-run apply only with -r (sbm build -r [root])."
+            "'\(value)' is not a command; a root, --depth, --dry-run and --jobs apply only with -r (sbm build -r [root])."
 
         case .flagsWithRecursion(let names):
             "With -r each package builds as its own package.frame says; these flags do not apply: \(names.map { "--\($0)" }.joined(separator: ", "))."
