@@ -110,7 +110,7 @@ extension ExecutableFlowSuite {
                         "build request retains package.frame audit arguments"
                     )
 
-                case .direct:
+                case .direct, .merged:
                     throw BuildWorkflowFlowError.expectedBuildObjectSource
                 }
 

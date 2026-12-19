@@ -1,0 +1,419 @@
+import Distribution
+import Foundation
+import Interfaces
+import IO
+import Primitives
+import Processes
+import Readers
+import Terminal
+import Version
+import Writers
+
+/// `sbm publish`: a release build of a package's `.distribute` products, checked so it runs on
+/// the oldest macOS allowed, packed as `<project>-<platform>.tar.gz` with its `release.json`
+/// into the distribution tree, which is then regenerated and pushed with `syncer <route>`.
+///
+/// A release is a clean, pushed HEAD with a release tag (`sbm release`); the tag is the version.
+/// A version is published once, unless `replace` says otherwise.
+public enum Publish {
+    public struct Options: Sendable {
+        /// Don't push the tree, even when settings.frame names a route.
+        public let local: Bool
+        /// Publish over an existing release of this version.
+        public let replace: Bool
+        /// Build and check only: no release needed, nothing written.
+        public let check: Bool
+
+        public init(local: Bool = false, replace: Bool = false, check: Bool = false) {
+            self.local = local
+            self.replace = replace
+            self.check = check
+        }
+    }
+
+    public struct Outcome: Sendable {
+        public let project: ProjectName
+        /// Nil for a check.
+        public let release: Release?
+        public let releaseDirectory: URL?
+        public let regenerated: DistributionTree.Regenerated?
+        public let pushed: Bool
+    }
+
+    public static func run(
+        project: URL,
+        configuration: PackageConfiguration,
+        settings: DistributionSettings,
+        options: Options = .init(),
+        output: TextSink = .standard
+    ) async throws -> Outcome {
+        guard !options.check else {
+            _ = try await check(project: project, configuration: configuration, fallbackMinimum: settings.minimum, output: output)
+            guard let distribution = configuration.distribution else { throw PublishError.not_distributed(project) }
+            return Outcome(project: distribution.name, release: nil, releaseDirectory: nil, regenerated: nil, pushed: false)
+        }
+        let (distribution, platform, minimum) = try target(project: project, configuration: configuration, fallbackMinimum: settings.minimum)
+
+        let release = try await releasePoint(at: project)
+        let tree = DistributionTree(root: settings.directory)
+        let existing = tree.releaseDirectory(project: distribution.name, version: release.version)
+        if FileSystem.default.exists(existing), !options.replace {
+            throw PublishError.already_published(distribution.name, release.version)
+        }
+        output.line("Publishing \(distribution.name) \(release.version) (\(release.commit.prefix(12)))")
+
+        let checked = try await buildAndCheck(
+            project: project,
+            configuration: configuration,
+            distribution: distribution,
+            platform: platform,
+            minimum: minimum,
+            output: output
+        )
+
+        let published = try await pack(
+            checked,
+            distribution: distribution,
+            platform: platform,
+            release: release,
+            tree: tree,
+            replace: options.replace
+        )
+        let regenerated = try tree.regenerate(settings: settings)
+        output.line("Published \(published.directory.path)".ansi(.green))
+        output.line("    \(published.release.artifacts.map { "\($0.path)  sha256 \($0.sha256)" }.joined(separator: "\n    "))".ansi(.brightBlack))
+        if let note = regenerated.installerNote {
+            output.line(note.ansi(.yellow))
+        }
+
+        let pushed = try await push(settings: settings, local: options.local, output: output)
+        return Outcome(
+            project: distribution.name,
+            release: published.release,
+            releaseDirectory: published.directory,
+            regenerated: regenerated,
+            pushed: pushed
+        )
+    }
+
+    /// `sbm publish --check`: the release build and every check, nothing written and no release
+    /// needed, so it works on a dirty tree and without settings.frame's `.distribution`.
+    @discardableResult
+    public static func check(
+        project: URL,
+        configuration: PackageConfiguration,
+        fallbackMinimum: PlatformVersion? = nil,
+        output: TextSink = .standard
+    ) async throws -> [CheckedBinary] {
+        let (distribution, platform, minimum) = try target(project: project, configuration: configuration, fallbackMinimum: fallbackMinimum)
+        output.line("Checking \(distribution.name) (nothing is written)")
+        let checked = try await buildAndCheck(
+            project: project,
+            configuration: configuration,
+            distribution: distribution,
+            platform: platform,
+            minimum: minimum,
+            output: output
+        )
+        output.line("Checks passed: \(distribution.products.map(\.raw).joined(separator: ", ")) can be published for macOS \(minimum) and newer.".ansi(.green))
+        return checked
+    }
+
+    /// Regenerates the index and pages from the tree as it is, then pushes it: after pruning by
+    /// hand, or to retry a failed push.
+    public static func reindex(
+        settings: DistributionSettings,
+        local: Bool = false,
+        output: TextSink = .standard
+    ) async throws -> (regenerated: DistributionTree.Regenerated, pushed: Bool) {
+        let regenerated = try DistributionTree(root: settings.directory).regenerate(settings: settings)
+        output.line("Regenerated \(settings.directory.path): \(regenerated.index.projects.count) project\(regenerated.index.projects.count == 1 ? "" : "s")".ansi(.green))
+        if let note = regenerated.installerNote {
+            output.line(note.ansi(.yellow))
+        }
+        return (regenerated, try await push(settings: settings, local: local, output: output))
+    }
+
+    // MARK: - Steps
+
+    static func target(
+        project: URL,
+        configuration: PackageConfiguration,
+        fallbackMinimum: PlatformVersion?
+    ) throws -> (PackageDistribution, Platform, PlatformVersion) {
+        guard let distribution = configuration.distribution else { throw PublishError.not_distributed(project) }
+        guard let platform = Platform.current else { throw PublishError.unsupported_host }
+        guard distribution.platforms == [platform] else {
+            throw PublishError.cross_platform(distribution.platforms.filter { $0 != platform })
+        }
+        guard let minimum = distribution.minimum ?? fallbackMinimum else { throw PublishError.no_minimum }
+        return (distribution, platform, minimum)
+    }
+
+    static func buildAndCheck(
+        project: URL,
+        configuration: PackageConfiguration,
+        distribution: PackageDistribution,
+        platform: Platform,
+        minimum: PlatformVersion,
+        output: TextSink
+    ) async throws -> [CheckedBinary] {
+        let products = try await build(project: project, configuration: configuration, distribution: distribution)
+        let checked = try check(products, platform: platform, minimum: minimum, project: project)
+        for binary in checked {
+            output.line("    \(binary.product)  macOS \(binary.minimum?.raw ?? "?") or newer, \(binary.size) bytes".ansi(.brightBlack))
+        }
+        return checked
+    }
+
+    @_spi(Testing) public struct ReleasePoint: Sendable {
+        public let version: PublishedVersion
+        public let commit: String
+
+        public init(version: PublishedVersion, commit: String) {
+            self.version = version
+            self.commit = commit
+        }
+    }
+
+    /// The release HEAD is: clean, on its upstream, with a release tag pointing at it.
+    static func releasePoint(at project: URL) async throws -> ReleasePoint {
+        guard try await !GitRepo.isDirty(project) else { throw PublishError.dirty(project) }
+        let commit = try await GitRepo.gitOut(project, ["rev-parse", "HEAD"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tags = try await GitRepo.gitOut(project, ["tag", "--points-at", "HEAD"])
+            .split(whereSeparator: \.isNewline)
+            .compactMap { ReleaseTag.version(of: $0.trimmingCharacters(in: .whitespaces)) }
+        guard let version = tags.max() else {
+            let latest = try? await GitRepo.latestRelease(at: project)
+            throw PublishError.untagged(latest: latest.flatMap { $0 }.map(ReleaseTag.name(for:)))
+        }
+        let divergence = try await GitRepo.divergence(project)
+        guard divergence.ahead == 0 else { throw PublishError.unpushed(divergence.ahead) }
+        return ReleasePoint(version: PublishedVersion(version), commit: commit)
+    }
+
+    /// A release build of exactly the distributed products, signed as package.frame says.
+    static func build(
+        project: URL,
+        configuration: PackageConfiguration,
+        distribution: PackageDistribution
+    ) async throws -> [(product: ProductName, binary: URL)] {
+        let signing = configuration.signing.map {
+            Build.Signing(defaultConfiguration: $0.configuration(in: project, machineIdentity: SbmSettings.resolved.signIdentity))
+        } ?? Build.Signing()
+        let request = Build.Request(
+            project: project,
+            config: .init(mode: .release, system: configuration.buildSystem),
+            deploy: false,
+            selection: .init(products: Set(distribution.products.map(\.raw))),
+            signing: signing,
+            source: .direct(arguments: ["publish"])
+        )
+        let plan = try await Build.resolve(request)
+        SwiftBuildCommand.present(plan)
+        _ = try await Build.execute(plan)
+        let directory = BuildRecord.directory(project: project, mode: .release)
+        return distribution.products.map { ($0, directory.appendingPathComponent($0.raw)) }
+    }
+
+    /// A built product that passed every check.
+    public struct CheckedBinary: Sendable {
+        public let product: ProductName
+        public let binary: URL
+        public let minimum: PlatformVersion?
+        public let size: Int
+
+        @_spi(Testing) public init(product: ProductName, binary: URL, minimum: PlatformVersion?, size: Int) {
+            self.product = product
+            self.binary = binary
+            self.minimum = minimum
+            self.size = size
+        }
+    }
+
+    /// Every binary parsed and checked; all violations of all products are reported together.
+    static func check(
+        _ products: [(product: ProductName, binary: URL)],
+        platform: Platform,
+        minimum: PlatformVersion,
+        project: URL
+    ) throws -> [CheckedBinary] {
+        let buildDirectory = BuildRecord.directory(project: project, mode: .release)
+        let bundles = try FileSystem.default.directory.entries(buildDirectory)
+            .filter { $0.kind == .directory }
+            .map(\.url.lastPathComponent)
+            .compactMap { name -> String? in
+                for suffix in [".bundle", ".resources"] where name.hasSuffix(suffix) {
+                    return String(name.dropLast(suffix.count))
+                }
+                return nil
+            }
+
+        var checked: [CheckedBinary] = []
+        var problems: [(ProductName, String)] = []
+        for (product, binary) in products {
+            let read = try DataFileReader(binary).read(options: .init(missingFilePolicy: .returnEmpty))
+            guard read.existed else {
+                problems.append((product, "\(binary.path) wasn't built."))
+                continue
+            }
+            let image: MachOImage
+            do {
+                image = try MachOImage(parsing: read.data)
+            } catch {
+                problems.append((product, error.localizedDescription))
+                continue
+            }
+            let requirements = ArtifactCheck.Requirements(platform: platform, minimum: minimum)
+            let violations = ArtifactCheck.violations(of: image, requirements: requirements)
+                + ArtifactCheck.referencedBundles(bundles, in: read.data).map { .resource_bundle("\($0).bundle") }
+            problems += violations.map { (product, $0.description) }
+            let slice = image.slices.first { [.arm64, .arm64e, .x86_64].contains($0.architecture) }
+            checked.append(.init(product: product, binary: binary, minimum: slice?.minimum, size: read.byteCount))
+        }
+        guard problems.isEmpty else { throw PublishError.checks_failed(problems.map { "\($0.0): \($0.1)" }) }
+        return checked
+    }
+
+    /// The archive and `release.json`, staged under a hidden directory of the tree and moved into
+    /// place in one rename, so a failed publish leaves the tree as it was.
+    @_spi(Testing) public static func pack(
+        _ binaries: [CheckedBinary],
+        distribution: PackageDistribution,
+        platform: Platform,
+        release point: ReleasePoint,
+        tree: DistributionTree,
+        replace: Bool
+    ) async throws -> (release: Release, directory: URL) {
+        let staging = tree.root.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileSystem.default.remove(staging) }
+        let payload = staging.appendingPathComponent("payload", isDirectory: true)
+        let bin = payload.appendingPathComponent("bin", isDirectory: true)
+        let releaseStage = staging.appendingPathComponent(point.version.raw, isDirectory: true)
+        try FileSystem.default.directory.create(bin)
+        try FileSystem.default.directory.create(releaseStage)
+
+        for binary in binaries {
+            try FileSystem.default.copy(binary.binary, to: bin.appendingPathComponent(binary.product.raw))
+        }
+        // whole seconds: release.json stores ISO 8601 without fractions, so the release returned
+        // here equals the one read back from the tree
+        let published = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        try FileWriter(payload.appendingPathComponent("BUILD")).write(
+            [
+                "project=\(distribution.name)",
+                "version=\(point.version)",
+                "commit=\(point.commit)",
+                "platform=\(platform)",
+                "built=\(ISO8601DateFormatter().string(from: published))",
+            ].joined(separator: "\n") + "\n",
+            options: .overwriteWithoutBackup
+        )
+
+        let archiveName = ReleaseManifest.archiveName(project: distribution.name, platform: platform)
+        let archive = releaseStage.appendingPathComponent(archiveName)
+        let tar = try await ProcessRunner().run(.init(
+            executable: .path("/usr/bin/tar"),
+            arguments: ["-czf", archive.path, "-C", payload.path, "bin", "BUILD"],
+            // no AppleDouble `._` files for extended attributes
+            environment: .inheritedUpdating(["COPYFILE_DISABLE": "1"])
+        ))
+        guard tar.isSuccess else { throw PublishError.archive_failed(tar.stderrText) }
+
+        let archived = try DataFileReader(archive).read()
+        let minimums = binaries.compactMap(\.minimum)
+        let directory = ReleaseManifest.directory(project: distribution.name, version: point.version)
+        let artifact = try Artifact(
+            platform: platform,
+            path: ArtifactPath("\(directory.raw)/\(archiveName)"),
+            sha256: SHA256Digest.of(archived.data),
+            size: archived.byteCount,
+            products: binaries.map(\.product),
+            links: distribution.links,
+            minimum: minimums.count == binaries.count ? minimums.max() : nil
+        )
+        let release = try Release(version: point.version, commit: point.commit, published: published, artifacts: [artifact])
+        let manifest = ReleaseManifest(project: distribution.name, summary: distribution.summary, kind: .tool, release: release)
+        try FileWriter(releaseStage.appendingPathComponent(ReleaseManifest.fileName))
+            .write(try DistributionCoding.encode(manifest), options: .overwriteWithoutBackup)
+
+        let final = tree.releaseDirectory(project: distribution.name, version: point.version)
+        try FileSystem.default.directory.create(final.deletingLastPathComponent())
+        if FileSystem.default.exists(final) {
+            guard replace else { throw PublishError.already_published(distribution.name, point.version) }
+            try FileSystem.default.remove(final)
+        }
+        try FileSystem.default.move(releaseStage, to: final)
+        return (release, final)
+    }
+
+    /// `syncer <route>`, streamed; false when publishing stays local.
+    static func push(settings: DistributionSettings, local: Bool, output: TextSink) async throws -> Bool {
+        guard !local else {
+            output.line("Not pushed (--local).")
+            return false
+        }
+        guard let route = settings.route else {
+            output.line("Not pushed: settings.frame has no .distribution.route.".ansi(.yellow))
+            return false
+        }
+        output.line("")
+        output.line("syncer \(route)")
+        let result = try await ProcessRunner().run(
+            .init(
+                executable: .path("/usr/bin/env"),
+                arguments: ["syncer", route],
+                io: .pseudoTerminal,
+                outputLimit: .max
+            ),
+            onStdout: { chunk in Terminal.write(chunk, to: .standardOutput) }
+        )
+        guard result.isSuccess else { throw PublishError.push_failed(route) }
+        return true
+    }
+}
+
+public enum PublishError: Error, Sendable, LocalizedError {
+    case not_distributed(URL)
+    case unsupported_host
+    case cross_platform([Platform])
+    case no_minimum
+    case dirty(URL)
+    case untagged(latest: String?)
+    case unpushed(Int)
+    case already_published(ProjectName, PublishedVersion)
+    case checks_failed([String])
+    case archive_failed(String)
+    case push_failed(String)
+    case no_settings
+
+    public var errorDescription: String? {
+        switch self {
+        case .not_distributed(let url):
+            "\(url.path)/package.frame has no .distribute: say which products to publish."
+        case .unsupported_host:
+            "This machine's platform has no distribution builds."
+        case .cross_platform(let platforms):
+            "Only this machine's platform can be built; drop \(platforms.map(\.rawValue).joined(separator: ", ")) from .distribute.platforms."
+        case .no_minimum:
+            "No minimum macOS: set .distribute.minimum in package.frame or .distribution.minimum in settings.frame."
+        case .dirty(let url):
+            "\(url.path) has uncommitted changes; publish a committed, released HEAD (or run with --check)."
+        case .untagged(let latest):
+            "HEAD has no release tag (latest: \(latest ?? "none")); release it first: sbm release <version>, or gm commit … --release patch."
+        case .unpushed(let ahead):
+            "HEAD is \(ahead) commit\(ahead == 1 ? "" : "s") ahead of its upstream; push before publishing."
+        case .already_published(let project, let version):
+            "\(project) \(version) is already published; release a new version, or --replace."
+        case .checks_failed(let problems):
+            "The binaries can't be published:\n    " + problems.joined(separator: "\n    ")
+        case .archive_failed(let output):
+            "tar failed: \(output)"
+        case .push_failed(let route):
+            "syncer \(route) failed; the tree is published locally. Retry with sbm publish --index."
+        case .no_settings:
+            "settings.frame has no .distribution: set at least .url (sbm publish --help)."
+        }
+    }
+}

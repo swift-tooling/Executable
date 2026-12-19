@@ -25,6 +25,7 @@ public enum SwiftBuildManagerCommand: ArgumentCommand {
         SwiftConfigCommand.self,
         SwiftIncrementCommand.self,
         SwiftReleaseCommand.self,
+        SwiftPublishCommand.self,
         SwiftUpdateCommand.self,
         SwiftVersionCommand.self,
         SwiftFrameModuleCommand.self,

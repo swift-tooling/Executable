@@ -1,0 +1,259 @@
+import Distribution
+@_spi(Testing) import Executable
+import Foundation
+import IO
+import Processes
+import Readers
+import TestFlows
+import Writers
+
+extension ExecutableFlowSuite {
+    static var publishFlow: TestFlow {
+        TestFlow(
+            "publish",
+            tags: ["publish", "distribution", "frame"]
+        ) {
+            Step("package.frame .distribute parses, defaults and writes back") {
+                let source = """
+                import Executable;
+
+                let package: Package = .{
+                    .deploy = .{ .products = ["client"] },
+                    .distribute = .{
+                        .products = ["client", "helper"],
+                        .summary = "Installs the other tools",
+                        .links = .{ .cl = "client" },
+                    },
+                };
+                """
+                guard case .package(let package) = try PackageFrame.parse(source) else {
+                    throw PublishFlowError.notAPackage
+                }
+                let distribution = try Expect.notNil(package.distribution, ".distribute read")
+                try Expect.equal(distribution.name.raw, "client", "named after the first product")
+                try Expect.equal(distribution.products.map(\.raw), ["client", "helper"], "products in order")
+                try Expect.equal(distribution.platforms, [.darwin_arm64], "darwin-arm64 by default")
+                try Expect.isNil(distribution.minimum, "minimum left to settings.frame")
+                try Expect.equal(distribution.links.map { "\($0.name)->\($0.target)" }, ["cl->client"], "link")
+
+                guard case .package(let again) = try PackageFrame.parse(try PackageFrame.source(package)) else {
+                    throw PublishFlowError.notAPackage
+                }
+                try Expect.equal(again, package, "written and read back unchanged")
+            }
+
+            Step("broken .distribute fields are refused with their field") {
+                for (fields, label) in [
+                    (#".products = []"#, "no products"),
+                    (#".products = ["a"], .links = .{ .b = "c" }"#, "a link to an unknown product"),
+                    (#".products = ["a", "b"], .links = .{ .b = "a" }"#, "a link shadowing a product"),
+                    (#".products = ["a"], .name = "Bad Name""#, "an invalid project name"),
+                    (#".products = ["a"], .minimum = "26""#, "a minimum without minor"),
+                ] {
+                    try Expect.throwsError(label) {
+                        _ = try PackageFrame.parse("import Executable;\nlet package: Package = .{ .distribute = .{ \(fields) } };")
+                    }
+                }
+            }
+
+            Step("settings.frame .distribution parses; a broken url or route is refused") {
+                let settings = try SbmSettings.parse("""
+                import Executable;
+
+                let settings: Settings = .{
+                    .distribution = .{
+                        .url = "https://dist.example.lan",
+                        .directory = "/tmp/sbm-dist",
+                        .route = "dist",
+                        .client = "client",
+                        .minimum = "26.0",
+                    },
+                };
+                """)
+                let distribution = try Expect.notNil(settings.distribution, ".distribution read")
+                try Expect.equal(distribution.url, "https://dist.example.lan", "url")
+                try Expect.equal(distribution.directory.path, "/tmp/sbm-dist", "directory")
+                try Expect.equal(distribution.route, "dist", "route")
+                try Expect.equal(distribution.client?.raw, "client", "client")
+                try Expect.equal(distribution.minimum, try PlatformVersion("26.0"), "minimum")
+                try Expect.equal(distribution.title, "Distribution", "default title")
+
+                for (url, route) in [("https://dist.example.lan/", "dist"), ("ftp://x", "dist"), ("https://x/a'b", "dist"), ("https://x", "a b")] {
+                    try Expect.throwsError("url \(url), route \(route)") {
+                        _ = try SbmSettings.parse("import Executable;\nlet settings: Settings = .{ .distribution = .{ .url = \"\(url)\", .route = \"\(route)\" } };")
+                    }
+                }
+            }
+
+            Step("the tree regenerates index, latest, homepage and a valid install.sh") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                try PublishFixture.release(root, "client", "0.1.0", links: [("cl", "client")])
+                try PublishFixture.release(root, "client", "0.2.0", links: [("cl", "client")])
+                try PublishFixture.release(root, "tool", "1.0.0", summary: "A <small> tool")
+
+                let settings = try DistributionSettings(
+                    directory: root,
+                    url: "https://dist.example.lan",
+                    client: ProjectName("client"),
+                    title: "Our <tools>"
+                )
+                let regenerated = try DistributionTree(root: root).regenerate(settings: settings, now: Date(timeIntervalSince1970: 1_800_000_000))
+                try Expect.equal(regenerated.index.projects.map(\.name.raw), ["client", "tool"], "both projects")
+                try Expect.isNil(regenerated.installerNote, "install.sh written")
+
+                let index = try DistributionCoding.decode(
+                    DistributionIndex.self,
+                    from: try DataFileReader(root.appendingPathComponent("index.json")).read().data
+                )
+                try Expect.equal(index, regenerated.index, "index.json is the index")
+
+                let latest = try LatestFile.parse(try TextFileReader(root.appendingPathComponent("client/latest")).read().text)
+                try Expect.equal(latest.map(\.version.raw), ["0.2.0"], "client/latest names the newest release")
+
+                let homepage = try TextFileReader(root.appendingPathComponent("index.html")).read().text
+                try Expect.true(homepage.contains("<code>curl -fsSL https://dist.example.lan/install.sh | sh</code>"), "install command")
+                try Expect.true(homepage.contains(#"data-copy="client install tool""#), "copy button per project")
+                try Expect.true(homepage.contains("<title>Our &lt;tools&gt;</title>"), "title escaped")
+                try Expect.true(homepage.contains("A &lt;small&gt; tool"), "summary escaped")
+                try Expect.false(homepage.contains("<small>"), "no raw markup from a summary")
+
+                let installer = root.appendingPathComponent("install.sh")
+                let script = try TextFileReader(installer).read().text
+                try Expect.true(script.contains("base='https://dist.example.lan'"), "base url")
+                try Expect.true(script.contains("  darwin-arm64) minimum=26.0 ;;"), "minimum from the client's newest artifact")
+                try Expect.true(script.contains(#""$work/bin/$client" install "$client" --bootstrap "$work/archive.tar.gz""#), "hands off to the client")
+                let syntax = try await ProcessRunner().run(.init(executable: .path("/bin/sh"), arguments: ["-n", installer.path]))
+                try Expect.true(syntax.isSuccess, "sh -n accepts install.sh: \(syntax.stderrText)")
+            }
+
+            Step("without the client published, install.sh is skipped with a reason") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                try PublishFixture.release(root, "tool", "1.0.0")
+                let settings = try DistributionSettings(directory: root, url: "https://dist.example.lan", client: ProjectName("client"))
+                let regenerated = try DistributionTree(root: root).regenerate(settings: settings)
+                try Expect.true(regenerated.installerNote?.contains("isn't published yet") == true, "the reason")
+                try Expect.false(FileSystem.default.exists(root.appendingPathComponent("install.sh")), "no install.sh")
+                let homepage = try TextFileReader(root.appendingPathComponent("index.html")).read().text
+                try Expect.true(homepage.contains(#"<a href="tool/1.0.0/tool-darwin-arm64.tar.gz">"#), "a download link instead of a command")
+            }
+
+            Step("pack stages an archive and release.json, then moves them into place") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                let tree = DistributionTree(root: root)
+                let binary = URL(fileURLWithPath: "/usr/bin/true")
+                let image = try MachOImage(parsing: try DataFileReader(binary).read().data)
+                let checked = [Publish.CheckedBinary(
+                    product: try ProductName("client"),
+                    binary: binary,
+                    minimum: image.slices.first?.minimum,
+                    size: 0
+                )]
+                let distribution = try PackageDistribution(
+                    name: ProjectName("client"),
+                    products: [ProductName("client")],
+                    summary: "Installs the other tools",
+                    platforms: [.darwin_arm64],
+                    minimum: PlatformVersion("26.0"),
+                    links: [Artifact.Link(name: ProductName("cl"), target: ProductName("client"))]
+                )
+                let point = Publish.ReleasePoint(version: try PublishedVersion("0.1.0"), commit: "0123abcd")
+
+                let packed = try await Publish.pack(checked, distribution: distribution, platform: .darwin_arm64, release: point, tree: tree, replace: false)
+                try Expect.equal(packed.directory.standardizedFileURL.path, tree.releaseDirectory(project: distribution.name, version: point.version).standardizedFileURL.path, "moved into <project>/<version>")
+                let artifact = try Expect.notNil(packed.release.artifacts.first, "one artifact")
+                try Expect.equal(artifact.path.raw, "client/0.1.0/client-darwin-arm64.tar.gz", "archive path")
+                try Expect.equal(artifact.links.map(\.name.raw), ["cl"], "links recorded")
+                let archive = try DataFileReader(tree.url(artifact.path)).read()
+                try Expect.equal(SHA256Digest.of(archive.data), artifact.sha256, "recorded digest is the archive's")
+                try Expect.equal(archive.byteCount, artifact.size, "recorded size is the archive's")
+
+                let listing = try await ProcessRunner().run(.init(executable: .path("/usr/bin/tar"), arguments: ["-tzf", tree.url(artifact.path).path]))
+                let entries = listing.stdoutText.split(whereSeparator: \.isNewline).map(String.init).sorted()
+                try Expect.equal(entries, ["BUILD", "bin/", "bin/client"], "bin/<product> and BUILD, no AppleDouble files")
+
+                let manifests = try tree.manifests()
+                try Expect.equal(manifests.map(\.release), [packed.release], "release.json is the release")
+                let leftovers = try FileSystem.default.directory.entries(root).filter { $0.url.lastPathComponent.hasPrefix(".") }
+                try Expect.equal(leftovers.count, 0, "no staging directory left behind")
+
+                try await Expect.throwsError("the same version again") {
+                    _ = try await Publish.pack(checked, distribution: distribution, platform: .darwin_arm64, release: point, tree: tree, replace: false)
+                }
+                let replaced = try await Publish.pack(checked, distribution: distribution, platform: .darwin_arm64, release: point, tree: tree, replace: true)
+                try Expect.equal(try tree.manifests().map(\.release), [replaced.release], "--replace swaps the release")
+            }
+
+            Step("a damaged tree derives nothing") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                try PublishFixture.release(root, "tool", "1.0.0")
+                try FileSystem.default.directory.create(root.appendingPathComponent("tool/1.1.0"))
+                let settings = try DistributionSettings(directory: root, url: "https://dist.example.lan")
+                try Expect.throwsError("a release without release.json") {
+                    _ = try DistributionTree(root: root).regenerate(settings: settings)
+                }
+                try FileSystem.default.remove(root.appendingPathComponent("tool/1.1.0"))
+                try FileSystem.default.remove(root.appendingPathComponent("tool/1.0.0/tool-darwin-arm64.tar.gz"))
+                try Expect.throwsError("an archive listed but missing") {
+                    _ = try DistributionTree(root: root).regenerate(settings: settings)
+                }
+            }
+        }
+    }
+}
+
+enum PublishFlowError: Error {
+    case notAPackage
+}
+
+/// Distribution trees in a scratch directory, with releases written the way `sbm publish` writes them.
+enum PublishFixture {
+    static func tree() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sbm-publish-flow-\(UUID().uuidString)", isDirectory: true)
+        try FileSystem.default.directory.create(root)
+        return root
+    }
+
+    static func release(
+        _ root: URL,
+        _ project: String,
+        _ version: String,
+        summary: String = "",
+        links: [(String, String)] = []
+    ) throws {
+        let name = try ProjectName(project)
+        let published = try PublishedVersion(version)
+        let directory = DistributionTree(root: root).releaseDirectory(project: name, version: published)
+        try FileSystem.default.directory.create(directory)
+        let archiveName = ReleaseManifest.archiveName(project: name, platform: .darwin_arm64)
+        let bytes = Data("\(project) \(version)".utf8)
+        try FileWriter(directory.appendingPathComponent(archiveName)).write(bytes, options: .overwriteWithoutBackup)
+        let manifest = ReleaseManifest(
+            project: name,
+            summary: summary,
+            kind: .tool,
+            release: try Release(
+                version: published,
+                commit: "0123abc",
+                published: Date(timeIntervalSince1970: 1_800_000_000),
+                artifacts: [
+                    Artifact(
+                        platform: .darwin_arm64,
+                        path: ArtifactPath("\(project)/\(version)/\(archiveName)"),
+                        sha256: SHA256Digest.of(bytes),
+                        size: bytes.count,
+                        products: [ProductName(project)],
+                        links: links.map { try Artifact.Link(name: ProductName($0.0), target: ProductName($0.1)) },
+                        minimum: PlatformVersion("26.0")
+                    ),
+                ]
+            )
+        )
+        try FileWriter(directory.appendingPathComponent(ReleaseManifest.fileName))
+            .write(try DistributionCoding.encode(manifest), options: .overwriteWithoutBackup)
+    }
+}

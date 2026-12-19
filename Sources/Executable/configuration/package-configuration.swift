@@ -32,6 +32,8 @@ public struct PackageConfiguration: Sendable, Equatable {
     /// sources. Their files join the package's source fingerprint, so a change there makes
     /// `sbm rr`/`sbm build -r` rebuild the package and every package depending on it.
     public let inputs: [String]
+    /// What `sbm publish` publishes (`.distribute`); nil when the package isn't distributed.
+    public let distribution: PackageDistribution?
 
     public init(
         buildArguments: [String] = [],
@@ -43,7 +45,8 @@ public struct PackageConfiguration: Sendable, Equatable {
         wipe: WipePolicy? = nil,
         signing: PackageSigning? = nil,
         ignore: Bool = false,
-        inputs: [String] = []
+        inputs: [String] = [],
+        distribution: PackageDistribution? = nil
     ) {
         self.buildArguments = buildArguments
         self.deployProducts = deployProducts
@@ -55,6 +58,7 @@ public struct PackageConfiguration: Sendable, Equatable {
         self.signing = signing
         self.ignore = ignore
         self.inputs = inputs
+        self.distribution = distribution
     }
 
     /// `deployDestination` resolved against the package directory.

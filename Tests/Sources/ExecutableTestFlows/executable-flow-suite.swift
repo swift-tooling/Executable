@@ -30,5 +30,6 @@ enum ExecutableFlowSuite: TestFlowRegistry {
         codeSigningFlow,
         signedDeploymentFlow,
         swiftRunFlow,
+        publishFlow,
     ]
 }

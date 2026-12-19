@@ -1,3 +1,4 @@
+import Distribution
 import Foundation
 import Frame
 import IO
@@ -15,7 +16,8 @@ import Roots
 ///
 /// `.deploy` is where builds deploy to and where deployed products and their metadata are
 /// read from; without a settings file it is `~/sbm-bin`. `.sign.identity` is the identity this
-/// machine signs with, in place of the one a package.frame `.sign` names.
+/// machine signs with, in place of the one a package.frame `.sign` names. `.distribution` is
+/// where `sbm publish` writes the distribution tree and how it is served ([DistributionSettings]).
 /// Each field comes from the first root (home first) that sets it.
 public struct SbmSettings: Sendable, Equatable {
     public static let location = RootLocation.config("sbm")
@@ -26,12 +28,20 @@ public struct SbmSettings: Sendable, Equatable {
     public let deploy: String?
     /// This machine's signing identity; nil keeps the package's.
     public let signIdentity: CodeSigning.IdentitySelector?
+    /// `sbm publish`'s tree and server; nil until a root sets `.distribution`.
+    public let distribution: DistributionSettings?
     /// The first file that set a field; nil when no root has one.
     public let source: URL?
 
-    public init(deploy: String? = nil, signIdentity: CodeSigning.IdentitySelector? = nil, source: URL? = nil) {
+    public init(
+        deploy: String? = nil,
+        signIdentity: CodeSigning.IdentitySelector? = nil,
+        distribution: DistributionSettings? = nil,
+        source: URL? = nil
+    ) {
         self.deploy = deploy
         self.signIdentity = signIdentity
+        self.distribution = distribution
         self.source = source
     }
 
@@ -51,17 +61,21 @@ public struct SbmSettings: Sendable, Equatable {
     public static func load(roots: RootSet = Roots.load()) throws -> SbmSettings {
         var deploy: String?
         var signIdentity: CodeSigning.IdentitySelector?
+        var distribution: DistributionSettings?
         var source: URL?
         for (_, directory) in roots.existing(location) {
             let file = directory.appendingPathComponent(fileName)
             guard FileSystem.default.exists(file) else { continue }
             let settings = try parse(TextFileReader(file).read().text, source: file)
-            if settings.deploy != nil || settings.signIdentity != nil { source = source ?? file }
+            if settings.deploy != nil || settings.signIdentity != nil || settings.distribution != nil {
+                source = source ?? file
+            }
             deploy = deploy ?? settings.deploy
             signIdentity = signIdentity ?? settings.signIdentity
-            if deploy != nil, signIdentity != nil { break }
+            distribution = distribution ?? settings.distribution
+            if deploy != nil, signIdentity != nil, distribution != nil { break }
         }
-        return SbmSettings(deploy: deploy, signIdentity: signIdentity, source: source)
+        return SbmSettings(deploy: deploy, signIdentity: signIdentity, distribution: distribution, source: source)
     }
 
     public static func parse(_ source: String, source file: URL? = nil) throws -> SbmSettings {
@@ -73,6 +87,7 @@ public struct SbmSettings: Sendable, Equatable {
         return SbmSettings(
             deploy: fields.deploy,
             signIdentity: try fields.sign.map { try CodeSigning.IdentitySelector(argument: $0.identity.value) },
+            distribution: try fields.distribution.map { try $0.settings() },
             source: file
         )
     }
@@ -91,11 +106,13 @@ public struct SbmSettings: Sendable, Equatable {
     struct Fields: Codable, Sendable, FrameDescribable {
         let deploy: String?
         let sign: SignFields?
+        let distribution: DistributionFields?
 
         static var frameSchema: Frame.Schema {
             .object([
                 .init("deploy", .string, summary: "Where builds deploy to and deployed products are read from; ~/sbm-bin by default. ~ and home-relative paths are expanded."),
                 .init("sign", .of(SignFields.self)),
+                .init("distribution", .of(DistributionFields.self)),
             ], summary: "sbm's settings for this machine: the `settings` binding of .config/sbm/settings.frame.")
         }
     }
@@ -117,6 +134,118 @@ public enum SbmSettingsError: Error, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .missing_binding: return "settings.frame must declare `let settings: Settings`."
+        }
+    }
+}
+
+/// `.distribution` in settings.frame: where `sbm publish` keeps the distribution tree and how
+/// the server and its homepage name things.
+///
+///     .distribution = .{
+///         .url = "https://dist.example.lan",
+///         .route = "dist",
+///         .client = "getit",
+///         .title = "Our tools",
+///         .minimum = "26.0",
+///     },
+///
+/// The tree on this machine is the source of truth (`.directory`, default
+/// `~/.local/share/sbm/dist`); `sbm publish` regenerates its index and pages, then runs
+/// `syncer <route>` to push it, unless `.route` is unset or `--local` is given.
+public struct DistributionSettings: Sendable, Equatable {
+    public static let defaultDirectory = "~/.local/share/sbm/dist"
+
+    public let directory: URL
+    /// The served root, without a trailing `/` (`https://dist.example.lan`).
+    public let url: String
+    /// The syncer route that pushes the tree; nil keeps publishing local.
+    public let route: String?
+    /// The project whose binary installs the others; `install.sh` bootstraps it.
+    public let client: ProjectName?
+    /// The homepage's heading and title.
+    public let title: String
+    /// The oldest macOS binaries must run on, unless a package.frame `.distribute.minimum` says otherwise.
+    public let minimum: PlatformVersion?
+
+    public init(
+        directory: URL,
+        url: String,
+        route: String? = nil,
+        client: ProjectName? = nil,
+        title: String = "Distribution",
+        minimum: PlatformVersion? = nil
+    ) throws(DistributionSettingsError) {
+        guard let parsed = URL(string: url), ["https", "http"].contains(parsed.scheme ?? ""), parsed.host != nil,
+              !url.hasSuffix("/"), parsed.query == nil, parsed.fragment == nil,
+              !url.contains("\'"), !url.contains(" ")
+        else { throw .invalid_url(url) }
+        if let route {
+            guard !route.isEmpty, route.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }) else {
+                throw .invalid_route(route)
+            }
+        }
+        self.directory = directory.standardizedFileURL
+        self.url = url
+        self.route = route
+        self.client = client
+        self.title = title
+        self.minimum = minimum
+    }
+}
+
+public enum DistributionSettingsError: Error, Sendable, Equatable, LocalizedError {
+    case invalid_url(String)
+    case invalid_route(String)
+    case invalid_client(String)
+    case invalid_minimum(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalid_url(let url): "settings.frame .distribution.url '\(url)' must be an http(s) URL with a host and no trailing /, query or quote."
+        case .invalid_route(let route): "settings.frame .distribution.route '\(route)' must be a syncer route name."
+        case .invalid_client(let client): "settings.frame .distribution.client '\(client)' isn't a project name."
+        case .invalid_minimum(let minimum): "settings.frame .distribution.minimum '\(minimum)' isn't a macOS version (26.0)."
+        }
+    }
+}
+
+extension SbmSettings {
+    struct DistributionFields: Codable, Sendable, FrameDescribable {
+        let directory: String?
+        let url: String
+        let route: String?
+        let client: String?
+        let title: String?
+        let minimum: String?
+
+        func settings() throws -> DistributionSettings {
+            let client = try client.map { value -> ProjectName in
+                guard let name = try? ProjectName(value) else { throw DistributionSettingsError.invalid_client(value) }
+                return name
+            }
+            let minimum = try minimum.map { value -> PlatformVersion in
+                guard let version = try? PlatformVersion(value) else { throw DistributionSettingsError.invalid_minimum(value) }
+                return version
+            }
+            return try DistributionSettings(
+                directory: SbmSettings.expand(directory ?? DistributionSettings.defaultDirectory),
+                url: url,
+                route: route,
+                client: client,
+                title: title ?? "Distribution",
+                minimum: minimum
+            )
+        }
+
+        static var frameSchema: Frame.Schema {
+            .object([
+                .init("url", .string, required: true, summary: "Where the tree is served (\"https://dist.example.lan\"); install.sh and the homepage use it."),
+                .init("directory", .string, summary: "The distribution tree on this machine; ~/.local/share/sbm/dist by default."),
+                .init("route", .string, summary: "The syncer route `sbm publish` runs to push the tree; without it publishing stays local."),
+                .init("client", .string, summary: "The project that installs the others; install.sh bootstraps it and the homepage shows its commands."),
+                .init("title", .string, summary: "The homepage's title; \"Distribution\" by default."),
+                .init("minimum", .string, summary: "The oldest macOS published binaries must run on (\"26.0\"), unless a package.frame says otherwise."),
+            ], summary: "Where `sbm publish` writes the distribution tree and how it is served.")
         }
     }
 }

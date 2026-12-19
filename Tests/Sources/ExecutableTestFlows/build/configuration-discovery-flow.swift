@@ -18,7 +18,7 @@ extension ExecutableFlowSuite {
                 switch request.source {
                 case .direct:
                     break
-                case .buildObject:
+                case .buildObject, .merged:
                     try Expect.false(true, "must not adopt ancestor implicitly")
                 }
                 try Expect.equal(request.project, child, "project stays nested")
@@ -36,7 +36,7 @@ extension ExecutableFlowSuite {
                     approvedAncestorConfiguration: ancestor
                 )
                 switch request.source {
-                case .direct:
+                case .direct, .merged:
                     try Expect.false(true, "approved ancestor should be used")
                 case .buildObject(let url, _):
                     try Expect.equal(url, ancestor, "explicit parent source recorded")
@@ -58,7 +58,7 @@ extension ExecutableFlowSuite {
                     approvedAncestorConfiguration: ancestor
                 )
                 switch request.source {
-                case .direct:
+                case .direct, .merged:
                     try Expect.false(true, "local config should be used")
                 case .buildObject(let url, _):
                     try Expect.equal(url, local, "local config takes precedence")

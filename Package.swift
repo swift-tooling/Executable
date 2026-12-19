@@ -62,6 +62,7 @@ let package = Package(
             url: "https://github.com/swift-lco/Processes.git",
             branch: "master"
         ),
+        .package(url: "https://github.com/swift-dist/Distribution.git", branch: "master"),
     ],
     targets: [
         .target(
@@ -81,6 +82,7 @@ let package = Package(
                 .product(name: "Readers", package: "Readers"),
                 .product(name: "Writers", package: "Writers"),
                 .product(name: "Arguments", package: "Arguments"),
+                .product(name: "Distribution", package: "Distribution"),
             ]
         ),
         .target(

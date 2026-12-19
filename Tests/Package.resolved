@@ -1,5 +1,5 @@
 {
-  "originHash" : "afc6586fc9cd4c18267d382f811d507066322e3cc6de409450b3da30256440a1",
+  "originHash" : "7b5c0cd8455d62d5b9a048a9b7df9ec516fc4ff3ec404bfa6598cbac2f87d4c4",
   "pins" : [
     {
       "identity" : "ansi",
@@ -44,6 +44,15 @@
       "state" : {
         "branch" : "master",
         "revision" : "3dafc3991befeff8fd842df00b210a9911bc84aa"
+      }
+    },
+    {
+      "identity" : "distribution",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swift-dist/Distribution.git",
+      "state" : {
+        "branch" : "master",
+        "revision" : "9ea6377e815baf493e5ec6475b23eab0a8cb5542"
       }
     },
     {
