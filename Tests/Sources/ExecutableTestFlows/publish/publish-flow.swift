@@ -290,6 +290,14 @@ extension ExecutableFlowSuite {
                 }
             }
 
+            Step("download sizes read the same in every locale") {
+                try Expect.equal(DistributionPages.sizeText(218_000), "218 KB", "kilobytes")
+                try Expect.equal(DistributionPages.sizeText(5_432_100), "5.4 MB", "one decimal below ten")
+                try Expect.equal(DistributionPages.sizeText(108_753_666), "109 MB", "whole above ten")
+                try Expect.equal(DistributionPages.sizeText(999), "999 bytes", "bytes")
+                try Expect.equal(DistributionPages.sizeText(2_000_000_000), "2 GB", "gigabytes")
+            }
+
             Step("a damaged tree derives nothing") {
                 let root = try PublishFixture.tree()
                 defer { try? FileSystem.default.remove(root) }

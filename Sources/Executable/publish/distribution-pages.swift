@@ -95,7 +95,7 @@ public enum DistributionPages {
                         lines.append("    <p><a href=\"\(attribute(artifact.path.raw))\">\(html(artifact.path.components.last ?? artifact.path.raw))</a></p>")
                     }
                 }
-                let size = latest.artifacts.map(\.size).max().map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
+                let size = latest.artifacts.map(\.size).max().map(sizeText) ?? ""
                 lines.append("    <p class=\"meta\" title=\"commit \(attribute(String(latest.commit.prefix(12))))\">Updated \(html(day(latest.published))), for \(html(list(platforms)))\(html(minimum)). \(html(size)) download.</p>")
                 lines.append("  </div>")
                 lines.append("</article>")
@@ -266,6 +266,22 @@ public enum DistributionPages {
         </html>
 
         """
+    }
+
+    /// `218 KB`, `5.4 MB`, `109 MB`: decimal units, one decimal below ten, the same in every
+    /// locale (ByteCountFormatter follows the machine's, which put `108,8` on an English page).
+    @_spi(Testing) public static func sizeText(_ bytes: Int) -> String {
+        let units = ["bytes", "KB", "MB", "GB"]
+        var value = Double(bytes)
+        var unit = 0
+        while value >= 1000, unit < units.count - 1 {
+            value /= 1000
+            unit += 1
+        }
+        guard unit > 0 else { return "\(bytes) bytes" }
+        let rounded = value < 10 ? (value * 10).rounded() / 10 : value.rounded()
+        let text = rounded == rounded.rounded() ? String(Int(rounded)) : String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), rounded)
+        return "\(text) \(units[unit])"
     }
 
     /// People's names for platforms.
