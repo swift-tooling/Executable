@@ -65,6 +65,8 @@ public struct DistributionTree: Sendable {
         public let written: [URL]
         /// Why `install.sh` wasn't written, when it wasn't.
         public let installerNote: String?
+        /// Suite members left out because they aren't published yet.
+        public let suiteNotes: [String]
     }
 
     /// Writes `index.json`, every project's `latest`, `index.html` and (when the client project is
@@ -74,7 +76,23 @@ public struct DistributionTree: Sendable {
         settings: DistributionSettings,
         now: Date = Date()
     ) throws -> Regenerated {
-        let index = try DistributionIndex.assemble(try manifests(), generated: now)
+        let manifests = try manifests()
+        let published = Set(manifests.map(\.project))
+        var suiteNotes: [String] = []
+        var suites: [Suite] = []
+        for suite in settings.suites {
+            let missing = suite.projects.filter { !published.contains($0) }
+            let present = suite.projects.filter { published.contains($0) }
+            if !missing.isEmpty {
+                suiteNotes.append("suite \(suite.name): \(missing.map(\.raw).joined(separator: ", ")) not published yet; left out until it is.")
+            }
+            guard !present.isEmpty else {
+                suiteNotes.append("suite \(suite.name) left out: none of its projects are published.")
+                continue
+            }
+            suites.append(try Suite(name: suite.name, summary: suite.summary, projects: present))
+        }
+        let index = try DistributionIndex.assemble(manifests, suites: suites, generated: now)
         var written: [URL] = []
 
         func write(_ data: Data, to file: URL) throws {
@@ -102,7 +120,7 @@ public struct DistributionTree: Sendable {
         } else {
             installerNote = "install.sh not written: settings.frame has no .distribution.client."
         }
-        return Regenerated(index: index, written: written, installerNote: installerNote)
+        return Regenerated(index: index, written: written, installerNote: installerNote, suiteNotes: suiteNotes)
     }
 
     private func directories(in directory: URL) throws -> [URL] {

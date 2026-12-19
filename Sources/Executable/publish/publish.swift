@@ -82,7 +82,7 @@ public enum Publish {
         let regenerated = try tree.regenerate(settings: settings)
         output.line("Published \(published.directory.path)".ansi(.green))
         output.line("    \(published.release.artifacts.map { "\($0.path)  sha256 \($0.sha256)" }.joined(separator: "\n    "))".ansi(.brightBlack))
-        if let note = regenerated.installerNote {
+        for note in [regenerated.installerNote].compactMap({ $0 }) + regenerated.suiteNotes {
             output.line(note.ansi(.yellow))
         }
 
@@ -127,8 +127,10 @@ public enum Publish {
         output: TextSink = .standard
     ) async throws -> (regenerated: DistributionTree.Regenerated, pushed: Bool) {
         let regenerated = try DistributionTree(root: settings.directory).regenerate(settings: settings)
-        output.line("Regenerated \(settings.directory.path): \(regenerated.index.projects.count) project\(regenerated.index.projects.count == 1 ? "" : "s")".ansi(.green))
-        if let note = regenerated.installerNote {
+        let projects = regenerated.index.projects.count
+        let suites = regenerated.index.suites.count
+        output.line("Regenerated \(settings.directory.path): \(projects) project\(projects == 1 ? "" : "s"), \(suites) suite\(suites == 1 ? "" : "s")".ansi(.green))
+        for note in [regenerated.installerNote].compactMap({ $0 }) + regenerated.suiteNotes {
             output.line(note.ansi(.yellow))
         }
         return (regenerated, try await push(settings: settings, local: local, output: output))

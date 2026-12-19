@@ -52,7 +52,7 @@
       "location" : "https://github.com/swift-dist/Distribution.git",
       "state" : {
         "branch" : "master",
-        "revision" : "9ea6377e815baf493e5ec6475b23eab0a8cb5542"
+        "revision" : "add2a536275dbcda7b58bb3568241803058609ad"
       }
     },
     {
@@ -142,7 +142,7 @@
       "location" : "https://github.com/swift-lco/IO.git",
       "state" : {
         "branch" : "master",
-        "revision" : "f4f50c9f097e0600a903ef0364c9d598a413edeb"
+        "revision" : "54961c7011a97145a881593a657600772fe35307"
       }
     },
     {

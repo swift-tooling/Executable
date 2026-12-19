@@ -147,6 +147,9 @@ public enum SbmSettingsError: Error, Sendable, LocalizedError {
 ///         .client = "getit",
 ///         .title = "Our tools",
 ///         .minimum = "26.0",
+///         .suites = .{
+///             .team = .{ .summary = "What every teammate needs", .projects = ["app", "tool"] },
+///         },
 ///     },
 ///
 /// The tree on this machine is the source of truth (`.directory`, default
@@ -166,6 +169,8 @@ public struct DistributionSettings: Sendable, Equatable {
     public let title: String
     /// The oldest macOS binaries must run on, unless a package.frame `.distribute.minimum` says otherwise.
     public let minimum: PlatformVersion?
+    /// Named sets of projects (`depaix install team`), by name.
+    public let suites: [Suite]
 
     public init(
         directory: URL,
@@ -173,7 +178,8 @@ public struct DistributionSettings: Sendable, Equatable {
         route: String? = nil,
         client: ProjectName? = nil,
         title: String = "Distribution",
-        minimum: PlatformVersion? = nil
+        minimum: PlatformVersion? = nil,
+        suites: [Suite] = []
     ) throws(DistributionSettingsError) {
         guard let parsed = URL(string: url), ["https", "http"].contains(parsed.scheme ?? ""), parsed.host != nil,
               !url.hasSuffix("/"), parsed.query == nil, parsed.fragment == nil,
@@ -190,6 +196,7 @@ public struct DistributionSettings: Sendable, Equatable {
         self.client = client
         self.title = title
         self.minimum = minimum
+        self.suites = suites.sorted { $0.name < $1.name }
     }
 }
 
@@ -198,6 +205,7 @@ public enum DistributionSettingsError: Error, Sendable, Equatable, LocalizedErro
     case invalid_route(String)
     case invalid_client(String)
     case invalid_minimum(String)
+    case invalid_suite(String, String)
 
     public var errorDescription: String? {
         switch self {
@@ -205,6 +213,7 @@ public enum DistributionSettingsError: Error, Sendable, Equatable, LocalizedErro
         case .invalid_route(let route): "settings.frame .distribution.route '\(route)' must be a syncer route name."
         case .invalid_client(let client): "settings.frame .distribution.client '\(client)' isn't a project name."
         case .invalid_minimum(let minimum): "settings.frame .distribution.minimum '\(minimum)' isn't a macOS version (26.0)."
+        case .invalid_suite(let name, let reason): "settings.frame .distribution.suites.\(name): \(reason)"
         }
     }
 }
@@ -217,6 +226,19 @@ extension SbmSettings {
         let client: String?
         let title: String?
         let minimum: String?
+        let suites: [String: SuiteFields]?
+
+        struct SuiteFields: Codable, Sendable, FrameDescribable {
+            let summary: String?
+            let projects: [String]
+
+            static var frameSchema: Frame.Schema {
+                .object([
+                    .init("projects", .array(.string), required: true, summary: "The projects `depaix install <suite>` installs, in order."),
+                    .init("summary", .string, summary: "One line for the homepage and `depaix search`."),
+                ], summary: "A named set of projects installed together.")
+            }
+        }
 
         func settings() throws -> DistributionSettings {
             let client = try client.map { value -> ProjectName in
@@ -227,13 +249,31 @@ extension SbmSettings {
                 guard let version = try? PlatformVersion(value) else { throw DistributionSettingsError.invalid_minimum(value) }
                 return version
             }
+            let suites = try (suites ?? [:]).sorted { $0.key < $1.key }.map { name, fields -> Suite in
+                guard let suiteName = try? ProjectName(name) else {
+                    throw DistributionSettingsError.invalid_suite(name, "not a valid name (lowercase letters, digits, - and _)")
+                }
+                var members: [ProjectName] = []
+                for project in fields.projects {
+                    guard let member = try? ProjectName(project) else {
+                        throw DistributionSettingsError.invalid_suite(name, "'\(project)' isn't a project name")
+                    }
+                    members.append(member)
+                }
+                do {
+                    return try Suite(name: suiteName, summary: fields.summary ?? "", projects: members)
+                } catch {
+                    throw DistributionSettingsError.invalid_suite(name, error.localizedDescription)
+                }
+            }
             return try DistributionSettings(
                 directory: SbmSettings.expand(directory ?? DistributionSettings.defaultDirectory),
                 url: url,
                 route: route,
                 client: client,
                 title: title ?? "Distribution",
-                minimum: minimum
+                minimum: minimum,
+                suites: suites
             )
         }
 
@@ -245,6 +285,7 @@ extension SbmSettings {
                 .init("client", .string, summary: "The project that installs the others; install.sh bootstraps it and the homepage shows its commands."),
                 .init("title", .string, summary: "The homepage's title; \"Distribution\" by default."),
                 .init("minimum", .string, summary: "The oldest macOS published binaries must run on (\"26.0\"), unless a package.frame says otherwise."),
+                .init("suites", .init(.any, summary: "Named sets of projects: .{ .team = .{ .summary = \"…\", .projects = [\"app\", \"tool\"] } }. A project that isn't published yet is left out of the index until it is.")),
             ], summary: "Where `sbm publish` writes the distribution tree and how it is served.")
         }
     }

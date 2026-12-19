@@ -23,6 +23,27 @@ public enum DistributionPages {
             """)
         }
 
+        if !index.suites.isEmpty {
+            body.append("<section class=\"suites\">")
+            for suite in index.suites {
+                var lines = [
+                    "<article class=\"suite\" id=\"\(attribute(suite.name.raw))\">",
+                    "  <h2>\(html(suite.name.raw)) <span class=\"version\">suite</span></h2>",
+                ]
+                if !suite.summary.isEmpty {
+                    lines.append("  <p>\(html(suite.summary))</p>")
+                }
+                if let client {
+                    lines.append("  " + command("\(client.name.raw) install \(suite.name.raw)"))
+                }
+                let members = suite.projects.map { "<a href=\"#\(attribute($0.raw))\">\(html($0.raw))</a>" }.joined(separator: ", ")
+                lines.append("  <p class=\"meta\">\(members)</p>")
+                lines.append("</article>")
+                body.append(lines.joined(separator: "\n"))
+            }
+            body.append("</section>")
+        }
+
         if index.projects.isEmpty {
             body.append("<p class=\"empty\">Nothing is published yet.</p>")
         } else {
@@ -71,6 +92,8 @@ public enum DistributionPages {
         .setup p { margin: 0 0 0.5rem; }
         .setup .command + p { margin-top: 1.25rem; }
         article { padding: 1.25rem 0; border-top: 1px solid var(--line); }
+        .suites { margin-bottom: 1.5rem; }
+        .suite h2 .version { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.08em; }
         article p { margin: 0 0 0.6rem; }
         .meta { color: var(--muted); font-size: 0.85rem; margin: 0.6rem 0 0; }
         .command { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: 8px; background: var(--code); overflow: hidden; }

@@ -127,6 +127,55 @@ extension ExecutableFlowSuite {
                 try Expect.true(syntax.isSuccess, "sh -n accepts install.sh: \(syntax.stderrText)")
             }
 
+            Step("suites: parsed from settings.frame, unpublished members left out with a note, a card each") {
+                let settings = try SbmSettings.parse("""
+                import Executable;
+
+                let settings: Settings = .{
+                    .distribution = .{
+                        .url = "https://dist.example.lan",
+                        .client = "client",
+                        .suites = .{
+                            .team = .{ .summary = "What every teammate needs", .projects = ["tool", "later"] },
+                            .empty = .{ .projects = ["later"] },
+                        },
+                    },
+                };
+                """)
+                let declared = try Expect.notNil(settings.distribution, ".distribution read")
+                try Expect.equal(declared.suites.map(\.name.raw), ["empty", "team"], "suites by name")
+                try Expect.equal(declared.suites.last?.projects.map(\.raw), ["tool", "later"], "members in order")
+                try Expect.throwsError("a bad member name") {
+                    _ = try SbmSettings.parse("import Executable;\nlet settings: Settings = .{ .distribution = .{ .url = \"https://x\", .suites = .{ .team = .{ .projects = [\"Bad Name\"] } } } };")
+                }
+
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                try PublishFixture.release(root, "client", "0.1.0")
+                try PublishFixture.release(root, "tool", "1.0.0")
+                let distribution = try DistributionSettings(
+                    directory: root,
+                    url: declared.url,
+                    client: declared.client,
+                    suites: declared.suites
+                )
+                let regenerated = try DistributionTree(root: root).regenerate(settings: distribution)
+                try Expect.equal(regenerated.index.suites.map(\.name.raw), ["team"], "a suite with nothing published is left out")
+                try Expect.equal(regenerated.index.suite(try ProjectName("team"))?.projects.map(\.raw), ["tool"], "only published members")
+                try Expect.equal(regenerated.suiteNotes.count, 2, "a note for the missing member and the empty suite")
+                let homepage = try TextFileReader(root.appendingPathComponent("index.html")).read().text
+                try Expect.true(homepage.contains(#"data-copy="client install team""#), "a copy button for the suite")
+                try Expect.true(homepage.contains(#"<a href="#tool">tool</a>"#), "its members link to their cards")
+
+                try Expect.throwsError("a suite named like a project") {
+                    _ = try DistributionTree(root: root).regenerate(settings: try DistributionSettings(
+                        directory: root,
+                        url: declared.url,
+                        suites: [try Suite(name: ProjectName("tool"), summary: "", projects: [ProjectName("client")])]
+                    ))
+                }
+            }
+
             Step("without the client published, install.sh is skipped with a reason") {
                 let root = try PublishFixture.tree()
                 defer { try? FileSystem.default.remove(root) }
