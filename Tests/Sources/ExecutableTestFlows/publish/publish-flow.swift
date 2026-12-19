@@ -244,6 +244,52 @@ extension ExecutableFlowSuite {
                 try Expect.equal(try tree.manifests().map(\.release), [replaced.release], "--replace swaps the release")
             }
 
+            Step("an app is assembled with the release version, signed, verified and packed") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                let project = root.appendingPathComponent(".package", isDirectory: true)
+                let plist: [String: Any] = ["CFBundleExecutable": "ToolApp", "CFBundleIdentifier": "com.example.toolapp", "CFBundleName": "Tool"]
+                try FileWriter(project.appendingPathComponent("Support/Info.plist"))
+                    .write(try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), options: .overwriteWithoutBackup)
+                let checked = [
+                    Publish.CheckedBinary(product: try ProductName("tool"), binary: URL(fileURLWithPath: "/usr/bin/true"), minimum: nil, size: 0),
+                    Publish.CheckedBinary(product: try ProductName("ToolApp"), binary: URL(fileURLWithPath: "/usr/bin/true"), minimum: nil, size: 0),
+                ]
+                let distribution = try PackageDistribution(
+                    name: ProjectName("tool"),
+                    products: [ProductName("tool")],
+                    summary: "",
+                    platforms: [.darwin_arm64],
+                    minimum: PlatformVersion("26.0"),
+                    links: [],
+                    apps: [PackageDistribution.App(product: ProductName("ToolApp"), bundle: ProductName("Tool.app"), infoPlist: "Support/Info.plist")]
+                )
+                let point = Publish.ReleasePoint(version: try PublishedVersion("1.2.3"), commit: "0123abcd")
+                let packed = try await Publish.pack(checked, distribution: distribution, platform: .darwin_arm64, release: point, tree: DistributionTree(root: root), replace: false, project: project)
+                let artifact = try Expect.notNil(packed.release.artifacts.first, "artifact")
+                try Expect.equal(artifact.products.map(\.raw), ["tool"], "only the tool goes onto PATH")
+                try Expect.equal(artifact.apps.map(\.raw), ["Tool.app"], "the app is recorded")
+
+                let unpacked = root.appendingPathComponent(".unpacked", isDirectory: true)
+                try FileSystem.default.directory.create(unpacked)
+                let tar = try await ProcessRunner().run(.init(executable: .path("/usr/bin/tar"), arguments: ["-xzf", DistributionTree(root: root).url(artifact.path).path, "-C", unpacked.path]))
+                try Expect.true(tar.isSuccess, "unpacks")
+                let app = unpacked.appendingPathComponent("Applications/Tool.app")
+                let info = try PropertyListSerialization.propertyList(from: try DataFileReader(app.appendingPathComponent("Contents/Info.plist")).read().data, format: nil) as? [String: Any]
+                try Expect.equal(info?["CFBundleShortVersionString"] as? String, "1.2.3", "the release version is written in")
+                try Expect.true(FileSystem.default.exists(app.appendingPathComponent("Contents/MacOS/ToolApp")), "the executable is in place")
+                let verify = try await ProcessRunner().run(.init(executable: .path("/usr/bin/codesign"), arguments: ["--verify", "--strict", "--deep", app.path]))
+                try Expect.true(verify.isSuccess, "the unpacked app's signature verifies: \(verify.stderrText)")
+
+                let wrong = try PackageDistribution(
+                    name: ProjectName("tool"), products: [], summary: "", platforms: [.darwin_arm64], minimum: nil, links: [],
+                    apps: [PackageDistribution.App(product: ProductName("tool"), bundle: ProductName("Tool.app"), infoPlist: "Support/Info.plist")]
+                )
+                try await Expect.throwsError("CFBundleExecutable naming another product") {
+                    _ = try await Publish.pack(checked, distribution: wrong, platform: .darwin_arm64, release: Publish.ReleasePoint(version: try PublishedVersion("1.2.4"), commit: "0123abcd"), tree: DistributionTree(root: root), replace: false, project: project)
+                }
+            }
+
             Step("a damaged tree derives nothing") {
                 let root = try PublishFixture.tree()
                 defer { try? FileSystem.default.remove(root) }

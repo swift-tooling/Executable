@@ -52,7 +52,7 @@
       "location" : "https://github.com/swift-dist/Distribution.git",
       "state" : {
         "branch" : "master",
-        "revision" : "34f9496495ce34b664cd60be7d5715f314f030a6"
+        "revision" : "c2cfc0effb69b2b19ca9a6c63405d55422cb15b9"
       }
     },
     {

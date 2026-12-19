@@ -77,7 +77,9 @@ public enum Publish {
             platform: platform,
             release: release,
             tree: tree,
-            replace: options.replace
+            replace: options.replace,
+            project: project,
+            signing: configuration.signing
         )
         let regenerated = try tree.regenerate(settings: settings)
         output.line("Published \(published.directory.path)".ansi(.green))
@@ -115,8 +117,92 @@ public enum Publish {
             minimum: minimum,
             output: output
         )
-        output.line("Checks passed: \(distribution.products.map(\.raw).joined(separator: ", ")) can be published for macOS \(minimum) and newer.".ansi(.green))
+        if !distribution.apps.isEmpty {
+            let scratch = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sbm-publish-check-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileSystem.default.remove(scratch) }
+            for app in distribution.apps {
+                let bundle = try await assembleApp(
+                    app,
+                    binaries: checked,
+                    version: "0.0.0",
+                    project: project,
+                    signing: configuration.signing,
+                    into: scratch
+                )
+                output.line("    \(bundle.lastPathComponent)  assembled, signed and verified".ansi(.brightBlack))
+            }
+        }
+        let names = distribution.products.map(\.raw) + distribution.apps.map(\.bundle.raw)
+        output.line("Checks passed: \(names.joined(separator: ", ")) can be published for macOS \(minimum) and newer.".ansi(.green))
         return checked
+    }
+
+    /// `<bundle>.app` in `directory`: the product's binary as `Contents/MacOS/<CFBundleExecutable>`,
+    /// the package's Info.plist with this release's version, the binary's resource bundles in
+    /// `Contents/Resources`, signed as one bundle and verified (`codesign --verify --strict`).
+    static func assembleApp(
+        _ app: PackageDistribution.App,
+        binaries: [CheckedBinary],
+        version: String,
+        project: URL,
+        signing: PackageSigning?,
+        into directory: URL
+    ) async throws -> URL {
+        guard let binary = binaries.first(where: { $0.product == app.product }) else {
+            throw PublishError.app_failed(app.bundle.raw, "its product \(app.product) wasn't built")
+        }
+        let plistFile = URL(fileURLWithPath: app.infoPlist, relativeTo: project).standardizedFileURL
+        let read = try DataFileReader(plistFile).read(options: .init(missingFilePolicy: .returnEmpty))
+        guard read.existed else { throw PublishError.app_failed(app.bundle.raw, "\(plistFile.path) doesn't exist") }
+        guard var plist = try PropertyListSerialization.propertyList(from: read.data, format: nil) as? [String: Any] else {
+            throw PublishError.app_failed(app.bundle.raw, "\(plistFile.path) isn't a dictionary")
+        }
+        guard let executable = plist["CFBundleExecutable"] as? String, executable == app.product.raw else {
+            throw PublishError.app_failed(app.bundle.raw, "CFBundleExecutable in \(plistFile.lastPathComponent) must be \(app.product)")
+        }
+        plist["CFBundleShortVersionString"] = version
+        plist["CFBundleVersion"] = version
+
+        let bundle = directory.appendingPathComponent(app.bundle.raw, isDirectory: true)
+        let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
+        try FileSystem.default.directory.create(contents.appendingPathComponent("MacOS", isDirectory: true))
+        try FileWriter(contents.appendingPathComponent("Info.plist")).write(
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0),
+            options: .overwriteWithoutBackup
+        )
+        try FileSystem.default.copy(binary.binary, to: contents.appendingPathComponent("MacOS").appendingPathComponent(executable))
+        if !binary.resources.isEmpty {
+            let resources = contents.appendingPathComponent("Resources", isDirectory: true)
+            try FileSystem.default.directory.create(resources)
+            for resource in binary.resources {
+                try FileSystem.default.copy(resource, to: resources.appendingPathComponent(resource.lastPathComponent))
+            }
+        }
+
+        // the package's identity (this machine's from settings.frame), else ad-hoc: a bundle
+        // with an Info.plist needs a signature that seals it
+        let configuration = signing?.configuration(in: project, machineIdentity: SbmSettings.resolved.signIdentity)
+            ?? CodeSigning.Configuration(identity: .adHoc)
+        let signer: CodeSigning.Signer
+        switch try await CodeSigning.resolve(configuration) {
+        case .sign(let resolved):
+            signer = resolved
+        case .fallback(let fallback, let reason):
+            guard let fallback else { throw PublishError.app_failed(app.bundle.raw, reason) }
+            signer = fallback
+        }
+        _ = try await CodeSigning.sign(.init(
+            target: bundle,
+            signer: signer,
+            entitlements: configuration.entitlements,
+            hardenedRuntime: configuration.hardenedRuntime
+        ))
+        let verification = try await CodeSigning.verify(bundle)
+        guard verification.valid else {
+            throw PublishError.app_failed(app.bundle.raw, "the signature doesn't verify: \(verification.output)")
+        }
+        return bundle
     }
 
     /// Regenerates the index and pages from the tree as it is, then pushes it: after pruning by
@@ -209,7 +295,7 @@ public enum Publish {
             project: project,
             config: .init(mode: .release, system: configuration.buildSystem),
             deploy: false,
-            selection: .init(products: Set(distribution.products.map(\.raw))),
+            selection: .init(products: Set(distribution.builtProducts.map(\.raw))),
             signing: signing,
             source: .direct(arguments: ["publish"])
         )
@@ -217,7 +303,7 @@ public enum Publish {
         SwiftBuildCommand.present(plan)
         _ = try await Build.execute(plan)
         let directory = BuildRecord.directory(project: project, mode: .release)
-        return distribution.products.map { ($0, directory.appendingPathComponent($0.raw)) }
+        return distribution.builtProducts.map { ($0, directory.appendingPathComponent($0.raw)) }
     }
 
     /// A built product that passed every check.
@@ -287,7 +373,9 @@ public enum Publish {
         platform: Platform,
         release point: ReleasePoint,
         tree: DistributionTree,
-        replace: Bool
+        replace: Bool,
+        project: URL? = nil,
+        signing: PackageSigning? = nil
     ) async throws -> (release: Release, directory: URL) {
         let staging = tree.root.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileSystem.default.remove(staging) }
@@ -298,7 +386,7 @@ public enum Publish {
         try FileSystem.default.directory.create(releaseStage)
 
         var resources: [ProductName] = []
-        for binary in binaries {
+        for binary in binaries where distribution.products.contains(binary.product) {
             try FileSystem.default.copy(binary.binary, to: bin.appendingPathComponent(binary.product.raw))
             for bundle in binary.resources {
                 let name = try ProductName(bundle.lastPathComponent)
@@ -309,6 +397,15 @@ public enum Publish {
         }
         // whole seconds: release.json stores ISO 8601 without fractions, so the release returned
         // here equals the one read back from the tree
+        var apps: [ProductName] = []
+        if !distribution.apps.isEmpty {
+            guard let project else { throw PublishError.app_failed(distribution.apps[0].bundle.raw, "no package directory to assemble it from") }
+            let applications = payload.appendingPathComponent("Applications", isDirectory: true)
+            for app in distribution.apps {
+                _ = try await assembleApp(app, binaries: binaries, version: point.version.raw, project: project, signing: signing, into: applications)
+                apps.append(app.bundle)
+            }
+        }
         let published = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         try FileWriter(payload.appendingPathComponent("BUILD")).write(
             [
@@ -325,13 +422,14 @@ public enum Publish {
         let archive = releaseStage.appendingPathComponent(archiveName)
         let tar = try await ProcessRunner().run(.init(
             executable: .path("/usr/bin/tar"),
-            arguments: ["-czf", archive.path, "-C", payload.path, "bin", "BUILD"],
+            arguments: ["-czf", archive.path, "-C", payload.path] + (FileSystem.default.exists(bin) && !distribution.products.isEmpty ? ["bin"] : []) + (apps.isEmpty ? [] : ["Applications"]) + ["BUILD"],
             // no AppleDouble `._` files for extended attributes
             environment: .inheritedUpdating(["COPYFILE_DISABLE": "1"])
         ))
         guard tar.isSuccess else { throw PublishError.archive_failed(tar.stderrText) }
 
         let archived = try DataFileReader(archive).read()
+        let tools = binaries.filter { distribution.products.contains($0.product) }
         let minimums = binaries.compactMap(\.minimum)
         let directory = ReleaseManifest.directory(project: distribution.name, version: point.version)
         let artifact = try Artifact(
@@ -339,9 +437,10 @@ public enum Publish {
             path: ArtifactPath("\(directory.raw)/\(archiveName)"),
             sha256: SHA256Digest.of(archived.data),
             size: archived.byteCount,
-            products: binaries.map(\.product),
+            products: tools.map(\.product),
             links: distribution.links,
             resources: resources.sorted(),
+            apps: apps,
             minimum: minimums.count == binaries.count ? minimums.max() : nil
         )
         let release = try Release(version: point.version, commit: point.commit, published: published, artifacts: [artifact])
@@ -400,6 +499,7 @@ public enum PublishError: Error, Sendable, LocalizedError {
     case archive_failed(String)
     case push_failed(String)
     case no_settings
+    case app_failed(String, String)
 
     public var errorDescription: String? {
         switch self {
@@ -425,6 +525,8 @@ public enum PublishError: Error, Sendable, LocalizedError {
             "tar failed: \(output)"
         case .push_failed(let route):
             "syncer \(route) failed; the tree is published locally. Retry with sbm publish --index."
+        case .app_failed(let app, let reason):
+            "\(app) can't be assembled: \(reason)"
         case .no_settings:
             "settings.frame has no .distribution: set at least .url (sbm publish --help)."
         }

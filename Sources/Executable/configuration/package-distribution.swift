@@ -21,6 +21,25 @@ public struct PackageDistribution: Sendable, Equatable {
     public let platforms: [Platform]
     public let minimum: PlatformVersion?
     public let links: [Artifact.Link]
+    /// Apps built from executable products and installed into the Applications folder.
+    public let apps: [App]
+
+    /// `.distribute.apps`: an executable product as a signed `.app`.
+    ///
+    ///     .apps = [.{ .product = "AgenticMacOS", .name = "Agentic", .info_plist = "Support/macos/Info.plist" }],
+    public struct App: Sendable, Equatable {
+        public let product: ProductName
+        /// The bundle's file name, `Agentic.app`.
+        public let bundle: ProductName
+        /// Relative to the package; its `CFBundleExecutable` must name `product`.
+        public let infoPlist: String
+
+        public init(product: ProductName, bundle: ProductName, infoPlist: String) {
+            self.product = product
+            self.bundle = bundle
+            self.infoPlist = infoPlist
+        }
+    }
 
     public init(
         name: ProjectName,
@@ -28,9 +47,11 @@ public struct PackageDistribution: Sendable, Equatable {
         summary: String,
         platforms: [Platform],
         minimum: PlatformVersion?,
-        links: [Artifact.Link]
+        links: [Artifact.Link],
+        apps: [App] = []
     ) throws(PackageDistributionError) {
-        guard !products.isEmpty else { throw .no_products }
+        guard !products.isEmpty || !apps.isEmpty else { throw .no_products }
+        guard Set(apps.map(\.bundle)).count == apps.count else { throw .duplicate_product }
         guard !platforms.isEmpty else { throw .no_platforms }
         guard Set(products).count == products.count else { throw .duplicate_product }
         for link in links {
@@ -43,6 +64,12 @@ public struct PackageDistribution: Sendable, Equatable {
         self.platforms = platforms
         self.minimum = minimum
         self.links = links.sorted { $0.name < $1.name }
+        self.apps = apps
+    }
+
+    /// Every executable product the publish builds: the tools, then the apps' products.
+    public var builtProducts: [ProductName] {
+        products + apps.map(\.product).filter { !products.contains($0) }
     }
 }
 
@@ -56,7 +83,7 @@ public enum PackageDistributionError: Error, Sendable, Equatable, LocalizedError
 
     public var errorDescription: String? {
         switch self {
-        case .no_products: "package.frame .distribute.products must name at least one product."
+        case .no_products: "package.frame .distribute needs at least one of .products and .apps."
         case .no_platforms: "package.frame .distribute.platforms must name at least one platform."
         case .duplicate_product: "package.frame .distribute.products names a product twice."
         case .invalid(let field, let value, let reason): "package.frame .distribute.\(field) '\(value)': \(reason)"
@@ -95,21 +122,39 @@ public enum DistributePlatform: String, Codable, Sendable, CaseIterable, FrameDe
 extension PackageFrame {
     struct DistributeFields: Codable, Sendable, FrameDescribable {
         let name: String?
-        let products: [String]
+        let products: [String]?
         let summary: String?
         let platforms: [DistributePlatform]?
         let minimum: String?
         let links: [String: String]?
+        let apps: [AppFields]?
+
+        struct AppFields: Codable, Sendable, FrameDescribable {
+            let product: String
+            let name: String
+            let info_plist: String
+
+            static var frameSchema: Frame.Schema {
+                .object([
+                    .init("product", .string, required: true, summary: "The executable product the app runs."),
+                    .init("name", .string, required: true, summary: "The app's name; the bundle is <name>.app."),
+                    .init("info_plist", .string, required: true, summary: "Info.plist relative to the package; CFBundleExecutable must name the product. sbm sets the version from the release."),
+                ], summary: "An executable product published as a signed .app.")
+            }
+        }
 
         init(_ distribution: PackageDistribution) {
-            name = distribution.name == (try? ProjectName(distribution.products[0].raw)) ? nil : distribution.name.raw
-            products = distribution.products.map(\.raw)
+            name = distribution.name == distribution.products.first.flatMap({ try? ProjectName($0.raw) }) ? nil : distribution.name.raw
+            products = distribution.products.isEmpty ? nil : distribution.products.map(\.raw)
             summary = distribution.summary.isEmpty ? nil : distribution.summary
             platforms = distribution.platforms == [.darwin_arm64] ? nil : distribution.platforms.map(DistributePlatform.init)
             minimum = distribution.minimum?.raw
             links = distribution.links.isEmpty ? nil : Dictionary(
                 uniqueKeysWithValues: distribution.links.map { ($0.name.raw, $0.target.raw) }
             )
+            apps = distribution.apps.isEmpty ? nil : distribution.apps.map {
+                AppFields(product: $0.product.raw, name: String($0.bundle.raw.dropLast(".app".count)), info_plist: $0.infoPlist)
+            }
         }
 
         func distribution() throws -> PackageDistribution {
@@ -122,8 +167,17 @@ extension PackageFrame {
                     throw PackageDistributionError.invalid(field: field, value: value, reason: "\(error)")
                 }
             }
-            guard let first = products.first else { throw PackageDistributionError.no_products }
-            let products = try products.map { value in try parse("products", value) { try ProductName($0) } }
+            let products = try (products ?? []).map { value in try parse("products", value) { try ProductName($0) } }
+            let apps = try (apps ?? []).map { app in
+                PackageDistribution.App(
+                    product: try parse("apps.product", app.product) { try ProductName($0) },
+                    bundle: try parse("apps.name", app.name) { try ProductName("\($0).app") },
+                    infoPlist: app.info_plist
+                )
+            }
+            guard let first = products.first?.raw ?? apps.first.map({ String($0.bundle.raw.dropLast(".app".count)).lowercased() }) else {
+                throw PackageDistributionError.no_products
+            }
             return try PackageDistribution(
                 name: try parse("name", name ?? first) { try ProjectName($0) },
                 products: products,
@@ -135,14 +189,16 @@ extension PackageFrame {
                         name: try parse("links", name) { try ProductName($0) },
                         target: try parse("links", target) { try ProductName($0) }
                     )
-                }
+                },
+                apps: apps
             )
         }
 
         static var frameSchema: Frame.Schema {
             .object([
-                .init("products", .array(.string), required: true,
-                      summary: "Executable products `sbm publish` builds, checks and packs; at least one."),
+                .init("products", .array(.string),
+                      summary: "Executable products `sbm publish` builds, checks and packs onto PATH."),
+                .init("apps", .array(.of(AppFields.self)), summary: "Executable products published as signed .app bundles, installed into ~/Applications."),
                 .init("name", .string, summary: "The project name clients install (lowercase letters, digits, - and _); the first product's name by default."),
                 .init("summary", .string, summary: "One line for the distribution homepage and `info`."),
                 .init("platforms", .array(.of(DistributePlatform.self)), summary: "Platforms to publish for; .darwin_arm64 by default. Only this machine's platform can be built today."),
