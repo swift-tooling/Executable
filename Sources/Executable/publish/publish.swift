@@ -163,7 +163,8 @@ public enum Publish {
         let products = try await build(project: project, configuration: configuration, distribution: distribution)
         let checked = try check(products, platform: platform, minimum: minimum, project: project)
         for binary in checked {
-            output.line("    \(binary.product)  macOS \(binary.minimum?.raw ?? "?") or newer, \(binary.size) bytes".ansi(.brightBlack))
+            let bundles = binary.resources.isEmpty ? "" : ", with \(binary.resources.map(\.lastPathComponent).joined(separator: ", "))"
+            output.line("    \(binary.product)  macOS \(binary.minimum?.raw ?? "?") or newer, \(binary.size) bytes\(bundles)".ansi(.brightBlack))
         }
         return checked
     }
@@ -225,12 +226,15 @@ public enum Publish {
         public let binary: URL
         public let minimum: PlatformVersion?
         public let size: Int
+        /// The resource bundles the binary loads (`Bundle.module`), packed beside it.
+        public let resources: [URL]
 
-        @_spi(Testing) public init(product: ProductName, binary: URL, minimum: PlatformVersion?, size: Int) {
+        @_spi(Testing) public init(product: ProductName, binary: URL, minimum: PlatformVersion?, size: Int, resources: [URL] = []) {
             self.product = product
             self.binary = binary
             self.minimum = minimum
             self.size = size
+            self.resources = resources
         }
     }
 
@@ -242,15 +246,13 @@ public enum Publish {
         project: URL
     ) throws -> [CheckedBinary] {
         let buildDirectory = BuildRecord.directory(project: project, mode: .release)
-        let bundles = try FileSystem.default.directory.entries(buildDirectory)
-            .filter { $0.kind == .directory }
-            .map(\.url.lastPathComponent)
-            .compactMap { name -> String? in
-                for suffix in [".bundle", ".resources"] where name.hasSuffix(suffix) {
-                    return String(name.dropLast(suffix.count))
-                }
-                return nil
-            }
+        // a target's resources, built as `Package_Target.bundle` beside the products
+        var bundles: [String: URL] = [:]
+        for entry in try FileSystem.default.directory.entries(buildDirectory) where entry.kind == .directory {
+            let name = entry.url.lastPathComponent
+            guard name.hasSuffix(".bundle") else { continue }
+            bundles[String(name.dropLast(".bundle".count))] = entry.url
+        }
 
         var checked: [CheckedBinary] = []
         var problems: [(ProductName, String)] = []
@@ -268,11 +270,10 @@ public enum Publish {
                 continue
             }
             let requirements = ArtifactCheck.Requirements(platform: platform, minimum: minimum)
-            let violations = ArtifactCheck.violations(of: image, requirements: requirements)
-                + ArtifactCheck.referencedBundles(bundles, in: read.data).map { .resource_bundle("\($0).bundle") }
-            problems += violations.map { (product, $0.description) }
+            problems += ArtifactCheck.violations(of: image, requirements: requirements).map { (product, $0.description) }
+            let resources = ArtifactCheck.referencedBundles(Array(bundles.keys), in: read.data).compactMap { bundles[$0] }
             let slice = image.slices.first { [.arm64, .arm64e, .x86_64].contains($0.architecture) }
-            checked.append(.init(product: product, binary: binary, minimum: slice?.minimum, size: read.byteCount))
+            checked.append(.init(product: product, binary: binary, minimum: slice?.minimum, size: read.byteCount, resources: resources))
         }
         guard problems.isEmpty else { throw PublishError.checks_failed(problems.map { "\($0.0): \($0.1)" }) }
         return checked
@@ -296,8 +297,15 @@ public enum Publish {
         try FileSystem.default.directory.create(bin)
         try FileSystem.default.directory.create(releaseStage)
 
+        var resources: [ProductName] = []
         for binary in binaries {
             try FileSystem.default.copy(binary.binary, to: bin.appendingPathComponent(binary.product.raw))
+            for bundle in binary.resources {
+                let name = try ProductName(bundle.lastPathComponent)
+                guard !resources.contains(name) else { continue }
+                try FileSystem.default.copy(bundle, to: bin.appendingPathComponent(name.raw))
+                resources.append(name)
+            }
         }
         // whole seconds: release.json stores ISO 8601 without fractions, so the release returned
         // here equals the one read back from the tree
@@ -333,6 +341,7 @@ public enum Publish {
             size: archived.byteCount,
             products: binaries.map(\.product),
             links: distribution.links,
+            resources: resources.sorted(),
             minimum: minimums.count == binaries.count ? minimums.max() : nil
         )
         let release = try Release(version: point.version, commit: point.commit, published: published, artifacts: [artifact])

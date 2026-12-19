@@ -83,12 +83,12 @@ public struct DistributionTree: Sendable {
         for suite in settings.suites {
             let missing = suite.projects.filter { !published.contains($0) }
             let present = suite.projects.filter { published.contains($0) }
+            guard !present.isEmpty else {
+                suiteNotes.append("suite \(suite.name) left out: none of its projects (\(missing.map(\.raw).joined(separator: ", "))) are published yet.")
+                continue
+            }
             if !missing.isEmpty {
                 suiteNotes.append("suite \(suite.name): \(missing.map(\.raw).joined(separator: ", ")) not published yet; left out until it is.")
-            }
-            guard !present.isEmpty else {
-                suiteNotes.append("suite \(suite.name) left out: none of its projects are published.")
-                continue
             }
             suites.append(try Suite(name: suite.name, summary: suite.summary, projects: present))
         }

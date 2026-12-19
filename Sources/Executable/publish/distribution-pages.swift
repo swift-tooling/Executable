@@ -10,34 +10,54 @@ public enum DistributionPages {
         let title = html(settings.title)
         var body: [String] = []
 
-        body.append("<header><h1>\(title)</h1></header>")
+        body.append("<header class=\"masthead\">")
+        body.append("  <h1>\(title)</h1>")
+        if client != nil {
+            body.append("  <p class=\"lede\">Install the installer once, then any tool below with one line in Terminal.</p>")
+        } else {
+            body.append("  <p class=\"lede\">Download a tool below.</p>")
+        }
+        body.append("</header>")
+
         if let client {
             let install = "curl -fsSL \(settings.url)/\(DistributionTree.installer) | sh"
             body.append("""
-            <section class="setup">
-              <p>Once per machine:</p>
-              \(command(install))
-              <p>Then install any project below, and keep everything current with:</p>
-              \(command("\(client.name.raw) upgrade"))
+            <section class="setup" aria-labelledby="setup-heading">
+              <h2 id="setup-heading" class="setup-heading">On a new Mac, paste this in Terminal</h2>
+              \(command(install, hero: true))
+              <p class="aside">Then keep everything current with \(inlineCommand("\(client.name.raw) upgrade")). It asks before it changes anything.</p>
             </section>
             """)
         }
 
+        if !index.projects.isEmpty {
+            body.append("""
+            <div class="filter">
+              <label for="filter">Find a tool</label>
+              <input id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="name or what it does">
+              <span class="hint" aria-hidden="true">Press / to search</span>
+            </div>
+            """)
+        }
+
         if !index.suites.isEmpty {
-            body.append("<section class=\"suites\">")
+            body.append("<section class=\"shelf\" aria-labelledby=\"suites-heading\">")
+            body.append("  <h2 id=\"suites-heading\" class=\"shelf-heading\">Sets</h2>")
             for suite in index.suites {
+                let members = suite.projects.map { "<a href=\"#\(attribute($0.raw))\">\(html($0.raw))</a>" }.joined(separator: ", ")
                 var lines = [
-                    "<article class=\"suite\" id=\"\(attribute(suite.name.raw))\">",
-                    "  <h2>\(html(suite.name.raw)) <span class=\"version\">suite</span></h2>",
+                    "<article class=\"drawer suite\" id=\"\(attribute(suite.name.raw))\" data-search=\"\(attribute(([suite.name.raw, suite.summary] + suite.projects.map(\.raw)).joined(separator: " ").lowercased()))\">",
+                    "  <div class=\"label\"><h3>\(html(suite.name.raw))</h3><p class=\"version\">\(suite.projects.count) tool\(suite.projects.count == 1 ? "" : "s")</p></div>",
+                    "  <div class=\"contents\">",
                 ]
                 if !suite.summary.isEmpty {
-                    lines.append("  <p>\(html(suite.summary))</p>")
+                    lines.append("    <p class=\"summary\">\(html(suite.summary))</p>")
                 }
+                lines.append("    <p class=\"meta\">Installs \(members).</p>")
                 if let client {
-                    lines.append("  " + command("\(client.name.raw) install \(suite.name.raw)"))
+                    lines.append("    " + command("\(client.name.raw) install \(suite.name.raw)"))
                 }
-                let members = suite.projects.map { "<a href=\"#\(attribute($0.raw))\">\(html($0.raw))</a>" }.joined(separator: ", ")
-                lines.append("  <p class=\"meta\">\(members)</p>")
+                lines.append("  </div>")
                 lines.append("</article>")
                 body.append(lines.joined(separator: "\n"))
             }
@@ -45,33 +65,38 @@ public enum DistributionPages {
         }
 
         if index.projects.isEmpty {
-            body.append("<p class=\"empty\">Nothing is published yet.</p>")
+            body.append("<p class=\"empty\">Nothing is published yet. Publish a package with <code>sbm publish</code> and it appears here.</p>")
         } else {
-            body.append("<section class=\"projects\">")
+            body.append("<section class=\"shelf\" aria-labelledby=\"tools-heading\">")
+            body.append("  <h2 id=\"tools-heading\" class=\"shelf-heading\">Tools</h2>")
             for project in index.projects {
                 let latest = project.latest
-                let platforms = latest.artifacts.map(\.platform.rawValue).joined(separator: ", ")
+                let platforms = latest.artifacts.map { platformName($0.platform) }
+                let minimum = latest.artifacts.compactMap(\.minimum).max().map { ", macOS \($0.major) or newer" } ?? ""
                 var lines = [
-                    "<article id=\"\(attribute(project.name.raw))\">",
-                    "  <h2>\(html(project.name.raw)) <span class=\"version\">\(html(latest.version.raw))</span></h2>",
+                    "<article class=\"drawer\" id=\"\(attribute(project.name.raw))\" data-search=\"\(attribute("\(project.name.raw) \(project.summary)".lowercased()))\">",
+                    "  <div class=\"label\"><h3>\(html(project.name.raw))</h3><p class=\"version\">\(html(latest.version.raw))</p></div>",
+                    "  <div class=\"contents\">",
                 ]
                 if !project.summary.isEmpty {
-                    lines.append("  <p>\(html(project.summary))</p>")
+                    lines.append("    <p class=\"summary\">\(html(project.summary))</p>")
                 }
                 if let client {
-                    lines.append("  " + command("\(client.name.raw) install \(project.name.raw)"))
+                    lines.append("    " + command("\(client.name.raw) install \(project.name.raw)"))
                 } else {
                     for artifact in latest.artifacts {
-                        lines.append("  <p><a href=\"\(attribute(artifact.path.raw))\">\(html(artifact.path.components.last ?? artifact.path.raw))</a></p>")
+                        lines.append("    <p><a href=\"\(attribute(artifact.path.raw))\">\(html(artifact.path.components.last ?? artifact.path.raw))</a></p>")
                     }
                 }
-                lines.append("  <p class=\"meta\">\(html(day(latest.published))) · \(html(platforms)) · \(html(String(latest.commit.prefix(7))))</p>")
+                lines.append("    <p class=\"meta\" title=\"commit \(attribute(String(latest.commit.prefix(12))))\">Updated \(html(day(latest.published))), for \(html(list(platforms)))\(html(minimum)).</p>")
+                lines.append("  </div>")
                 lines.append("</article>")
                 body.append(lines.joined(separator: "\n"))
             }
+            body.append("<p class=\"no-match\" hidden>No tool matches that. Try part of a name, or what it does.</p>")
             body.append("</section>")
         }
-        body.append("<footer><p>Generated \(html(day(index.generated))) · <a href=\"\(DistributionIndex.fileName)\">\(DistributionIndex.fileName)</a></p></footer>")
+        body.append("<footer><p>Generated \(html(day(index.generated))) from <a href=\"\(DistributionIndex.fileName)\">\(DistributionIndex.fileName)</a>.</p></footer>")
 
         return """
         <!DOCTYPE html>
@@ -79,30 +104,81 @@ public enum DistributionPages {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="color-scheme" content="light dark">
         <title>\(title)</title>
         <style>
-        :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fbfbfd; --code: #f0f0f3; --line: #d9d9de; --accent: #2a62d6; }
-        @media (prefers-color-scheme: dark) { :root { --fg: #f2f2f5; --muted: #a1a1a8; --bg: #141416; --code: #222226; --line: #36363c; --accent: #7aa2ff; } }
+        :root {
+          --page: #e3e8ec;
+          --label: #f8fafb;
+          --ink: #15233a;
+          --graphite: #5a6676;
+          --rule: #c3ccd5;
+          --signal: #f2c230;
+          --on-signal: #15233a;
+          --round: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+          --mono: ui-monospace, "SF Mono", Menlo, monospace;
+        }
+        @media (prefers-color-scheme: dark) {
+          :root { --page: #15233a; --label: #1e3150; --ink: #e3e8ec; --graphite: #9aa8b8; --rule: #2f4566; }
+        }
         * { box-sizing: border-box; }
-        body { margin: 0 auto; max-width: 46rem; padding: 3rem 1.25rem 4rem; background: var(--bg); color: var(--fg); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
-        h1 { font-size: 2rem; margin: 0 0 2rem; letter-spacing: -0.02em; }
-        h2 { font-size: 1.15rem; margin: 0 0 0.35rem; }
-        .version { color: var(--muted); font-weight: 400; font-size: 0.95rem; margin-left: 0.35rem; }
-        .setup { margin-bottom: 2.5rem; }
-        .setup p { margin: 0 0 0.5rem; }
-        .setup .command + p { margin-top: 1.25rem; }
-        article { padding: 1.25rem 0; border-top: 1px solid var(--line); }
-        .suites { margin-bottom: 1.5rem; }
-        .suite h2 .version { text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.08em; }
-        article p { margin: 0 0 0.6rem; }
-        .meta { color: var(--muted); font-size: 0.85rem; margin: 0.6rem 0 0; }
-        .command { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: 8px; background: var(--code); overflow: hidden; }
-        .command code { flex: 1; padding: 0.7rem 0.9rem; font: 0.92rem/1.4 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; overflow-x: auto; }
-        .command button { border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--accent); font: inherit; font-size: 0.9rem; padding: 0 1rem; cursor: pointer; }
-        .command button:hover { background: var(--line); }
-        .empty, footer { color: var(--muted); }
-        footer { margin-top: 2.5rem; font-size: 0.85rem; }
-        a { color: var(--accent); }
+        html { background: var(--page); }
+        body { margin: 0 auto; max-width: 50rem; padding: 4.5rem 1.5rem 4rem; color: var(--ink); font: 17px/1.5 var(--round); -webkit-font-smoothing: antialiased; }
+        h1, h2, h3, p { margin: 0; }
+        a { color: inherit; text-decoration-color: var(--graphite); text-underline-offset: 0.18em; }
+        a:hover { text-decoration-color: var(--ink); }
+        :focus-visible { outline: 3px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
+
+        .masthead { margin-bottom: 3rem; }
+        h1 { font-size: 3.25rem; line-height: 1; font-weight: 800; letter-spacing: -0.035em; }
+        .lede { margin-top: 0.9rem; font-size: 1.3rem; line-height: 1.4; color: var(--graphite); max-width: 32ch; }
+
+        .setup { margin-bottom: 3.5rem; }
+        .setup-heading { font-size: 1rem; font-weight: 600; margin-bottom: 0.6rem; }
+        .aside { margin-top: 1rem; color: var(--graphite); font-size: 0.95rem; max-width: 60ch; }
+        .aside code { font: 0.88em var(--mono); color: var(--ink); background: var(--label); padding: 0.1em 0.35em; border-radius: 4px; }
+
+        .command { display: flex; align-items: stretch; background: var(--label); border: 1px solid var(--rule); border-radius: 6px; margin-top: 0.85rem; }
+        .command code { flex: 1; min-width: 0; padding: 0.6rem 0.85rem; font: 0.9rem/1.45 var(--mono); white-space: pre; overflow-x: auto; }
+        .command code::before { content: "$ "; color: var(--graphite); }
+        .command button { flex: none; border: 0; border-left: 1px solid var(--rule); background: transparent; color: var(--ink); font: 600 0.85rem var(--round); padding: 0 1rem; cursor: pointer; border-radius: 0 5px 5px 0; }
+        .command button:hover { background: var(--page); }
+        .command button.copied { background: var(--signal); color: var(--on-signal); }
+        .command.hero { border: 3px solid var(--ink); border-radius: 10px; margin-top: 0; }
+        .command.hero code { padding: 1.15rem 1.25rem; font-size: 1.2rem; }
+        .command.hero button { border-left-width: 3px; border-left-color: var(--ink); font-size: 1rem; padding: 0 1.4rem; border-radius: 0 7px 7px 0; }
+
+        .filter { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.75rem; margin-bottom: 2rem; }
+        .filter label { font-weight: 600; font-size: 0.95rem; }
+        .filter input { width: 100%; font: 1rem var(--round); color: var(--ink); background: var(--label); border: 1px solid var(--rule); border-radius: 6px; padding: 0.55rem 0.75rem; }
+        .filter input::placeholder { color: var(--graphite); }
+        .hint { color: var(--graphite); font-size: 0.85rem; }
+
+        .shelf { margin-bottom: 2.5rem; }
+        .shelf-heading { font-size: 1rem; font-weight: 600; color: var(--graphite); padding-bottom: 0.6rem; border-bottom: 2px solid var(--ink); }
+        .drawer { display: grid; grid-template-columns: 11rem 1fr; gap: 1.5rem; padding: 1.4rem 0; border-bottom: 1px solid var(--rule); scroll-margin-top: 1rem; }
+        .drawer:target .label h3 { box-shadow: inset 0 -0.35em 0 var(--signal); }
+        .label h3 { font-size: 1.3rem; font-weight: 700; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+        .version { color: var(--graphite); font-size: 0.9rem; margin-top: 0.15rem; font-variant-numeric: tabular-nums; }
+        .summary { max-width: 60ch; }
+        .meta { color: var(--graphite); font-size: 0.85rem; margin-top: 0.7rem; }
+        .drawer .meta + .command { margin-top: 0.85rem; }
+        .no-match, .empty { color: var(--graphite); padding: 1.4rem 0; }
+        .empty code { font: 0.9em var(--mono); color: var(--ink); }
+
+        footer { margin-top: 3rem; color: var(--graphite); font-size: 0.85rem; }
+
+        @media (max-width: 40rem) {
+          body { padding-top: 2.75rem; }
+          h1 { font-size: 2.4rem; }
+          .drawer { grid-template-columns: 1fr; gap: 0.5rem; }
+          .filter { grid-template-columns: 1fr; gap: 0.4rem; }
+          .hint { display: none; }
+          .command.hero code { font-size: 1rem; padding: 0.95rem 1rem; }
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          .command button { transition: background-color 120ms ease; }
+        }
         </style>
         </head>
         <body>
@@ -122,7 +198,29 @@ public enum DistributionPages {
               document.execCommand("copy");
             }
             button.textContent = "Copied";
-            setTimeout(() => { button.textContent = "Copy"; }, 1500);
+            button.classList.add("copied");
+            setTimeout(() => { button.textContent = "Copy"; button.classList.remove("copied"); }, 1500);
+          });
+        }
+        const filter = document.getElementById("filter");
+        if (filter) {
+          const drawers = [...document.querySelectorAll(".drawer[data-search]")];
+          const none = document.querySelector(".no-match");
+          filter.addEventListener("input", () => {
+            const words = filter.value.toLowerCase().split(/\\s+/).filter(Boolean);
+            let shown = 0;
+            for (const drawer of drawers) {
+              const match = words.every((word) => drawer.dataset.search.includes(word));
+              drawer.hidden = !match;
+              if (match && !drawer.classList.contains("suite")) shown += 1;
+            }
+            if (none) none.hidden = shown > 0;
+          });
+          document.addEventListener("keydown", (event) => {
+            if (event.key === "/" && document.activeElement !== filter) {
+              event.preventDefault();
+              filter.focus();
+            }
           });
         }
         </script>
@@ -130,6 +228,29 @@ public enum DistributionPages {
         </html>
 
         """
+    }
+
+    /// People's names for platforms.
+    static func platformName(_ platform: Platform) -> String {
+        switch platform {
+        case .darwin_arm64: "Apple silicon"
+        case .darwin_x86_64: "Intel Macs"
+        case .linux_arm64: "Linux on ARM"
+        case .linux_x86_64: "Linux on x86"
+        }
+    }
+
+    /// "a", "a and b", "a, b and c".
+    static func list(_ items: [String]) -> String {
+        switch items.count {
+        case 0: ""
+        case 1: items[0]
+        default: items.dropLast().joined(separator: ", ") + " and " + items.last!
+        }
+    }
+
+    static func inlineCommand(_ text: String) -> String {
+        "<code>\(html(text))</code>"
     }
 
     /// `install.sh`: picks this machine's platform, checks its macOS version, downloads the
@@ -201,8 +322,8 @@ public enum DistributionPages {
         """
     }
 
-    static func command(_ text: String) -> String {
-        "<div class=\"command\"><code>\(html(text))</code><button type=\"button\" data-copy=\"\(attribute(text))\">Copy</button></div>"
+    static func command(_ text: String, hero: Bool = false) -> String {
+        "<div class=\"command\(hero ? " hero" : "")\"><code>\(html(text))</code><button type=\"button\" data-copy=\"\(attribute(text))\" aria-label=\"Copy: \(attribute(text))\">Copy</button></div>"
     }
 
     static func html(_ text: String) -> String {
@@ -226,7 +347,7 @@ public enum DistributionPages {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.dateFormat = "d MMM yyyy"
         return formatter.string(from: date)
     }
 }

@@ -165,7 +165,7 @@ extension ExecutableFlowSuite {
                 try Expect.equal(regenerated.suiteNotes.count, 2, "a note for the missing member and the empty suite")
                 let homepage = try TextFileReader(root.appendingPathComponent("index.html")).read().text
                 try Expect.true(homepage.contains(#"data-copy="client install team""#), "a copy button for the suite")
-                try Expect.true(homepage.contains(#"<a href="#tool">tool</a>"#), "its members link to their cards")
+                try Expect.true(homepage.contains(##"<a href="#tool">tool</a>"##), "its members link to their cards")
 
                 try Expect.throwsError("a suite named like a project") {
                     _ = try DistributionTree(root: root).regenerate(settings: try DistributionSettings(
@@ -194,11 +194,14 @@ extension ExecutableFlowSuite {
                 let tree = DistributionTree(root: root)
                 let binary = URL(fileURLWithPath: "/usr/bin/true")
                 let image = try MachOImage(parsing: try DataFileReader(binary).read().data)
+                let bundle = root.appendingPathComponent(".fixture/Kit_Kit.bundle", isDirectory: true)
+                try FileWriter(bundle.appendingPathComponent("Contents/Resources/lexicon.txt")).write("words", options: .overwriteWithoutBackup)
                 let checked = [Publish.CheckedBinary(
                     product: try ProductName("client"),
                     binary: binary,
                     minimum: image.slices.first?.minimum,
-                    size: 0
+                    size: 0,
+                    resources: [bundle]
                 )]
                 let distribution = try PackageDistribution(
                     name: ProjectName("client"),
@@ -221,11 +224,16 @@ extension ExecutableFlowSuite {
 
                 let listing = try await ProcessRunner().run(.init(executable: .path("/usr/bin/tar"), arguments: ["-tzf", tree.url(artifact.path).path]))
                 let entries = listing.stdoutText.split(whereSeparator: \.isNewline).map(String.init).sorted()
-                try Expect.equal(entries, ["BUILD", "bin/", "bin/client"], "bin/<product> and BUILD, no AppleDouble files")
+                try Expect.equal(
+                    entries,
+                    ["BUILD", "bin/", "bin/Kit_Kit.bundle/", "bin/Kit_Kit.bundle/Contents/", "bin/Kit_Kit.bundle/Contents/Resources/", "bin/Kit_Kit.bundle/Contents/Resources/lexicon.txt", "bin/client"],
+                    "bin/<product>, its bundle and BUILD, no AppleDouble files"
+                )
+                try Expect.equal(artifact.resources.map(\.raw), ["Kit_Kit.bundle"], "the bundle is recorded")
 
                 let manifests = try tree.manifests()
                 try Expect.equal(manifests.map(\.release), [packed.release], "release.json is the release")
-                let leftovers = try FileSystem.default.directory.entries(root).filter { $0.url.lastPathComponent.hasPrefix(".") }
+                let leftovers = try FileSystem.default.directory.entries(root).filter { $0.url.lastPathComponent.hasPrefix(".staging") }
                 try Expect.equal(leftovers.count, 0, "no staging directory left behind")
 
                 try await Expect.throwsError("the same version again") {
