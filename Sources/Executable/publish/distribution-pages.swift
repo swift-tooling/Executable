@@ -34,8 +34,9 @@ public enum DistributionPages {
             body.append("""
             <div class="filter">
               <label for="filter">Find a tool</label>
-              <input id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="name or what it does">
+              <input id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="name or what it does" aria-describedby="filter-count">
               <span class="hint" aria-hidden="true">Press / to search</span>
+              <p id="filter-count" class="count" role="status" aria-live="polite"></p>
             </div>
             """)
         }
@@ -77,11 +78,15 @@ public enum DistributionPages {
                 let minimum = latest.artifacts.compactMap(\.minimum).max().map { ", macOS \($0.major) or newer" } ?? ""
                 var lines = [
                     "<article class=\"drawer\" id=\"\(attribute(project.name.raw))\" data-search=\"\(attribute("\(project.name.raw) \(project.summary)".lowercased()))\">",
-                    "  <div class=\"label\"><h3>\(html(project.name.raw))</h3><p class=\"version\">\(html(latest.version.raw))</p></div>",
+                    "  <div class=\"label\"><h3><a href=\"#\(attribute(project.name.raw))\">\(html(project.name.raw))</a></h3><p class=\"version\">\(html(latest.version.raw))</p></div>",
                     "  <div class=\"contents\">",
                 ]
                 if !project.summary.isEmpty {
                     lines.append("    <p class=\"summary\">\(html(project.summary))</p>")
+                }
+                let apps = Set(latest.artifacts.flatMap(\.apps)).map { String($0.raw.dropLast(".app".count)) }.sorted()
+                if !apps.isEmpty {
+                    lines.append("    <p class=\"includes\">Includes the \(html(list(apps))) app\(apps.count == 1 ? "" : "s") in Applications.</p>")
                 }
                 if let client {
                     lines.append("    " + command("\(client.name.raw) install \(project.name.raw)"))
@@ -90,7 +95,8 @@ public enum DistributionPages {
                         lines.append("    <p><a href=\"\(attribute(artifact.path.raw))\">\(html(artifact.path.components.last ?? artifact.path.raw))</a></p>")
                     }
                 }
-                lines.append("    <p class=\"meta\" title=\"commit \(attribute(String(latest.commit.prefix(12))))\">Updated \(html(day(latest.published))), for \(html(list(platforms)))\(html(minimum)).</p>")
+                let size = latest.artifacts.map(\.size).max().map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
+                lines.append("    <p class=\"meta\" title=\"commit \(attribute(String(latest.commit.prefix(12))))\">Updated \(html(day(latest.published))), for \(html(list(platforms)))\(html(minimum)). \(html(size)) download.</p>")
                 lines.append("  </div>")
                 lines.append("</article>")
                 body.append(lines.joined(separator: "\n"))
@@ -124,6 +130,8 @@ public enum DistributionPages {
           :root { --page: #15233a; --label: #1e3150; --ink: #e3e8ec; --graphite: #9aa8b8; --rule: #2f4566; }
         }
         * { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
         html { background: var(--page); }
         body { margin: 0 auto; max-width: 50rem; padding: 4.5rem 1.5rem 4rem; color: var(--ink); font: 17px/1.5 var(--round); -webkit-font-smoothing: antialiased; }
         h1, h2, h3, p { margin: 0; }
@@ -155,6 +163,10 @@ public enum DistributionPages {
         .filter input { width: 100%; font: 1rem var(--round); color: var(--ink); background: var(--label); border: 1px solid var(--rule); border-radius: 6px; padding: 0.55rem 0.75rem; }
         .filter input::placeholder { color: var(--graphite); }
         .hint { color: var(--graphite); font-size: 0.85rem; }
+        .count { grid-column: 2 / -1; margin: 0; color: var(--graphite); font-size: 0.85rem; min-height: 1.3em; }
+        .label h3 a { text-decoration: none; }
+        .label h3 a:hover { text-decoration: underline; text-decoration-color: var(--graphite); }
+        .includes { margin-top: 0.35rem; font-weight: 600; font-size: 0.95rem; }
 
         .shelf { margin-bottom: 2.5rem; }
         .shelf-heading { font-size: 1rem; font-weight: 600; color: var(--graphite); padding-bottom: 0.6rem; border-bottom: 2px solid var(--ink); }
@@ -175,6 +187,7 @@ public enum DistributionPages {
           h1 { font-size: 2.4rem; }
           .drawer { grid-template-columns: 1fr; gap: 0.5rem; }
           .filter { grid-template-columns: 1fr; gap: 0.4rem; }
+          .count { grid-column: 1; }
           .hint { display: none; }
           .command.hero code { font-size: 1rem; padding: 0.95rem 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
         }
@@ -185,6 +198,7 @@ public enum DistributionPages {
         </head>
         <body>
         \(body.joined(separator: "\n"))
+        <p id="announcer" class="visually-hidden" role="status" aria-live="polite"></p>
         <script>
         for (const button of document.querySelectorAll("button[data-copy]")) {
           button.addEventListener("click", async () => {
@@ -201,15 +215,20 @@ public enum DistributionPages {
             }
             button.textContent = "Copied";
             button.classList.add("copied");
+            const announcer = document.getElementById("announcer");
+            if (announcer) announcer.textContent = "Copied: " + text;
             setTimeout(() => { button.textContent = "Copy"; button.classList.remove("copied"); }, 1500);
           });
         }
         const filter = document.getElementById("filter");
         if (filter) {
           const drawers = [...document.querySelectorAll(".drawer[data-search]")];
+          const tools = drawers.filter((drawer) => !drawer.classList.contains("suite"));
           const none = document.querySelector(".no-match");
-          filter.addEventListener("input", () => {
-            const words = filter.value.toLowerCase().split(/\\s+/).filter(Boolean);
+          const count = document.getElementById("filter-count");
+          const apply = () => {
+            const query = filter.value.trim();
+            const words = query.toLowerCase().split(/\\s+/).filter(Boolean);
             let shown = 0;
             for (const drawer of drawers) {
               const match = words.every((word) => drawer.dataset.search.includes(word));
@@ -217,6 +236,18 @@ public enum DistributionPages {
               if (match && !drawer.classList.contains("suite")) shown += 1;
             }
             if (none) none.hidden = shown > 0;
+            if (count) count.textContent = words.length ? `${shown} of ${tools.length} tool${tools.length === 1 ? "" : "s"}` : "";
+            const url = new URL(window.location.href);
+            if (query) url.searchParams.set("q", query); else url.searchParams.delete("q");
+            history.replaceState(null, "", url);
+          };
+          filter.addEventListener("input", apply);
+          filter.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && filter.value) {
+              event.preventDefault();
+              filter.value = "";
+              apply();
+            }
           });
           document.addEventListener("keydown", (event) => {
             if (event.key === "/" && document.activeElement !== filter) {
@@ -224,6 +255,11 @@ public enum DistributionPages {
               filter.focus();
             }
           });
+          const initial = new URL(window.location.href).searchParams.get("q");
+          if (initial) {
+            filter.value = initial;
+            apply();
+          }
         }
         </script>
         </body>
