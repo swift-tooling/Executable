@@ -13,7 +13,7 @@ public enum DistributionPages {
         body.append("<header class=\"masthead\">")
         body.append("  <h1>\(title)</h1>")
         if client != nil {
-            body.append("  <p class=\"lede\">Install the installer once, then any tool below with one line in Terminal.</p>")
+            body.append("  <p class=\"lede\">Tools for the team's Macs. Set up once, then install any of them with one line.</p>")
         } else {
             body.append("  <p class=\"lede\">Download a tool below.</p>")
         }
@@ -30,7 +30,7 @@ public enum DistributionPages {
             """)
         }
 
-        if !index.projects.isEmpty {
+        if index.projects.contains(where: { $0.name != client?.name }) {
             body.append("""
             <div class="filter">
               <label for="filter">Find a tool</label>
@@ -64,12 +64,14 @@ public enum DistributionPages {
             body.append("</section>")
         }
 
-        if index.projects.isEmpty {
+        // the client is set up by the strip above, not installed from the list
+        let tools = index.projects.filter { $0.name != client?.name }
+        if tools.isEmpty {
             body.append("<p class=\"empty\">Nothing is published yet. Publish a package with <code>sbm publish</code> and it appears here.</p>")
         } else {
             body.append("<section class=\"shelf\" aria-labelledby=\"tools-heading\">")
             body.append("  <h2 id=\"tools-heading\" class=\"shelf-heading\">Tools</h2>")
-            for project in index.projects {
+            for project in tools {
                 let latest = project.latest
                 let platforms = latest.artifacts.map { platformName($0.platform) }
                 let minimum = latest.artifacts.compactMap(\.minimum).max().map { ", macOS \($0.major) or newer" } ?? ""
@@ -136,7 +138,7 @@ public enum DistributionPages {
         .setup { margin-bottom: 3.5rem; }
         .setup-heading { font-size: 1rem; font-weight: 600; margin-bottom: 0.6rem; }
         .aside { margin-top: 1rem; color: var(--graphite); font-size: 0.95rem; max-width: 60ch; }
-        .aside code { font: 0.88em var(--mono); color: var(--ink); background: var(--label); padding: 0.1em 0.35em; border-radius: 4px; }
+        .aside code { white-space: nowrap; font: 0.88em var(--mono); color: var(--ink); background: var(--label); padding: 0.1em 0.35em; border-radius: 4px; }
 
         .command { display: flex; align-items: stretch; background: var(--label); border: 1px solid var(--rule); border-radius: 6px; margin-top: 0.85rem; }
         .command code { flex: 1; min-width: 0; padding: 0.6rem 0.85rem; font: 0.9rem/1.45 var(--mono); white-space: pre; overflow-x: auto; }
@@ -174,7 +176,7 @@ public enum DistributionPages {
           .drawer { grid-template-columns: 1fr; gap: 0.5rem; }
           .filter { grid-template-columns: 1fr; gap: 0.4rem; }
           .hint { display: none; }
-          .command.hero code { font-size: 1rem; padding: 0.95rem 1rem; }
+          .command.hero code { font-size: 1rem; padding: 0.95rem 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
         }
         @media (prefers-reduced-motion: no-preference) {
           .command button { transition: background-color 120ms ease; }

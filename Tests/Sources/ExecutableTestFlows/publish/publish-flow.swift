@@ -114,6 +114,7 @@ extension ExecutableFlowSuite {
                 let homepage = try TextFileReader(root.appendingPathComponent("index.html")).read().text
                 try Expect.true(homepage.contains("<code>curl -fsSL https://dist.example.lan/install.sh | sh</code>"), "install command")
                 try Expect.true(homepage.contains(#"data-copy="client install tool""#), "copy button per project")
+                try Expect.false(homepage.contains(#"data-copy="client install client""#), "the client isn't listed as a tool to install")
                 try Expect.true(homepage.contains("<title>Our &lt;tools&gt;</title>"), "title escaped")
                 try Expect.true(homepage.contains("A &lt;small&gt; tool"), "summary escaped")
                 try Expect.false(homepage.contains("<small>"), "no raw markup from a summary")
