@@ -11,6 +11,12 @@ import Writers
 public struct DistributionTree: Sendable {
     public static let homepage = "index.html"
     public static let installer = "install.sh"
+    /// What a site folder's page reads besides index.json: title, URL and the client's commands.
+    public static let siteConfiguration = "site.json"
+    /// The files the last site copy wrote, so files the site dropped are removed.
+    static let siteFiles = ".site-files"
+    /// Names a site folder can't use: the tree writes them itself.
+    static let reserved: Set<String> = [DistributionIndex.fileName, siteConfiguration, installer, siteFiles]
 
     public let root: URL
 
@@ -107,7 +113,23 @@ public struct DistributionTree: Sendable {
                 to: root.appendingPathComponent(project.name.raw).appendingPathComponent(LatestFile.fileName)
             )
         }
-        try write(Data(DistributionPages.homepage(index: index, settings: settings).utf8), to: root.appendingPathComponent(Self.homepage))
+        let client = settings.client.flatMap { index.project($0) }
+        try write(
+            try DistributionCoding.encode(SiteConfiguration(
+                title: settings.title,
+                url: settings.url,
+                client: client?.name.raw,
+                install: client.map { _ in "curl -fsSL \(settings.url)/\(Self.installer) | sh" },
+                upgrade: client.map { "\($0.name.raw) upgrade" }
+            )),
+            to: root.appendingPathComponent(Self.siteConfiguration)
+        )
+        if let site = settings.site {
+            written += try copySite(site)
+        } else {
+            try removeSiteFiles(keeping: [])
+            try write(Data(DistributionPages.homepage(index: index, settings: settings).utf8), to: root.appendingPathComponent(Self.homepage))
+        }
 
         var installerNote: String?
         if let client = settings.client, let project = index.project(client) {
@@ -123,6 +145,43 @@ public struct DistributionTree: Sendable {
         return Regenerated(index: index, written: written, installerNote: installerNote, suiteNotes: suiteNotes)
     }
 
+    /// Copies a site folder's files into the root, then removes the ones an earlier copy wrote
+    /// that the folder no longer has. The folder is flat (the tree's directories are projects)
+    /// and needs an index.html.
+    private func copySite(_ site: URL) throws -> [URL] {
+        guard FileSystem.default.exists(site) else { throw DistributionTreeError.site(site, "doesn't exist") }
+        let entries = try FileSystem.default.directory.entries(site)
+            .filter { !$0.url.lastPathComponent.hasPrefix(".") }
+        if let directory = entries.first(where: { $0.kind != .file }) {
+            throw DistributionTreeError.site(directory.url, "a site folder holds files only (the tree's folders are projects)")
+        }
+        let names = entries.map(\.url.lastPathComponent).sorted()
+        guard names.contains(Self.homepage) else { throw DistributionTreeError.site(site, "has no \(Self.homepage)") }
+        if let clash = names.first(where: { Self.reserved.contains($0) }) {
+            throw DistributionTreeError.site(site.appendingPathComponent(clash), "is a name the tree writes itself")
+        }
+        var written: [URL] = []
+        for name in names {
+            let target = root.appendingPathComponent(name)
+            try FileWriter(target).write(try DataFileReader(site.appendingPathComponent(name)).read().data, options: .overwriteWithoutBackup)
+            written.append(target)
+        }
+        try removeSiteFiles(keeping: Set(names))
+        try FileWriter(root.appendingPathComponent(Self.siteFiles)).write(names.joined(separator: "\n") + "\n", options: .overwriteWithoutBackup)
+        return written
+    }
+
+    /// Removes files the last site copy wrote, except `keeping`.
+    private func removeSiteFiles(keeping: Set<String>) throws {
+        let list = try TextFileReader(root.appendingPathComponent(Self.siteFiles)).read(options: .init(missingFilePolicy: .returnEmpty))
+        guard list.existed else { return }
+        for name in list.text.split(whereSeparator: \.isNewline).map(String.init) where !keeping.contains(name) && !Self.reserved.contains(name) {
+            let file = root.appendingPathComponent(name)
+            if FileSystem.default.exists(file) { try FileSystem.default.remove(file) }
+        }
+        if keeping.isEmpty { try FileSystem.default.remove(root.appendingPathComponent(Self.siteFiles)) }
+    }
+
     private func directories(in directory: URL) throws -> [URL] {
         try FileSystem.default.directory.entries(directory)
             .filter { $0.kind == .directory && !$0.url.lastPathComponent.hasPrefix(".") }
@@ -131,12 +190,25 @@ public struct DistributionTree: Sendable {
     }
 }
 
+/// `site.json`: what a site folder's page needs besides the index.
+public struct SiteConfiguration: Codable, Sendable, Equatable {
+    public let title: String
+    public let url: String
+    /// The client project, when it's published.
+    public let client: String?
+    /// `curl -fsSL <url>/install.sh | sh`, when the client is published.
+    public let install: String?
+    /// `<client> upgrade`, when the client is published.
+    public let upgrade: String?
+}
+
 public enum DistributionTreeError: Error, Sendable, LocalizedError {
     case unexpected(URL)
     case missing_manifest(URL)
     case unreadable_manifest(URL, String)
     case misplaced_manifest(URL)
     case missing_artifact(URL)
+    case site(URL, String)
 
     public var errorDescription: String? {
         switch self {
@@ -145,6 +217,7 @@ public enum DistributionTreeError: Error, Sendable, LocalizedError {
         case .unreadable_manifest(let url, let reason): "\(url.path) can't be read: \(reason)"
         case .misplaced_manifest(let url): "\(url.path) describes another project or version than its directory."
         case .missing_artifact(let url): "\(url.path) is listed in its release.json but missing."
+        case .site(let url, let reason): "site \(url.path): \(reason)"
         }
     }
 }

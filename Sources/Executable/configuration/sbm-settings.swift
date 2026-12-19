@@ -171,6 +171,9 @@ public struct DistributionSettings: Sendable, Equatable {
     public let minimum: PlatformVersion?
     /// Named sets of projects (`depaix install team`), by name.
     public let suites: [Suite]
+    /// A folder of static files (index.html, style.css, app.js) copied into the tree as its
+    /// homepage, rendering from index.json and site.json; nil keeps the built-in page.
+    public let site: URL?
 
     public init(
         directory: URL,
@@ -179,7 +182,8 @@ public struct DistributionSettings: Sendable, Equatable {
         client: ProjectName? = nil,
         title: String = "Distribution",
         minimum: PlatformVersion? = nil,
-        suites: [Suite] = []
+        suites: [Suite] = [],
+        site: URL? = nil
     ) throws(DistributionSettingsError) {
         guard let parsed = URL(string: url), ["https", "http"].contains(parsed.scheme ?? ""), parsed.host != nil,
               !url.hasSuffix("/"), parsed.query == nil, parsed.fragment == nil,
@@ -197,6 +201,7 @@ public struct DistributionSettings: Sendable, Equatable {
         self.title = title
         self.minimum = minimum
         self.suites = suites.sorted { $0.name < $1.name }
+        self.site = site?.standardizedFileURL
     }
 }
 
@@ -227,6 +232,7 @@ extension SbmSettings {
         let title: String?
         let minimum: String?
         let suites: [String: SuiteFields]?
+        let site: String?
 
         struct SuiteFields: Codable, Sendable, FrameDescribable {
             let summary: String?
@@ -273,7 +279,8 @@ extension SbmSettings {
                 client: client,
                 title: title ?? "Distribution",
                 minimum: minimum,
-                suites: suites
+                suites: suites,
+                site: site.map { SbmSettings.expand($0) }
             )
         }
 
@@ -285,6 +292,7 @@ extension SbmSettings {
                 .init("client", .string, summary: "The project that installs the others; install.sh bootstraps it and the homepage shows its commands."),
                 .init("title", .string, summary: "The homepage's title; \"Distribution\" by default."),
                 .init("minimum", .string, summary: "The oldest macOS published binaries must run on (\"26.0\"), unless a package.frame says otherwise."),
+                .init("site", .string, summary: "A folder of static files (index.html, style.css, app.js) to use as the homepage instead of the built-in one; it renders from index.json and site.json. ~ is expanded."),
                 .init("suites", .init(.any, summary: "Named sets of projects: .{ .team = .{ .summary = \"…\", .projects = [\"app\", \"tool\"] } }. A project that isn't published yet is left out of the index until it is.")),
             ], summary: "Where `sbm publish` writes the distribution tree and how it is served.")
         }

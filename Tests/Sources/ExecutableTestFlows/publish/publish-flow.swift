@@ -290,6 +290,43 @@ extension ExecutableFlowSuite {
                 }
             }
 
+            Step("a site folder replaces the built-in page; site.json carries what it needs") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                try PublishFixture.release(root, "client", "0.1.0")
+                let site = root.appendingPathComponent(".site", isDirectory: true)
+                for (name, text) in [("index.html", "<!doctype html><p>site</p>"), ("style.css", "body{}"), ("app.js", "1")] {
+                    try FileWriter(site.appendingPathComponent(name)).write(text, options: .overwriteWithoutBackup)
+                }
+                let settings = try DistributionSettings(directory: root, url: "https://dist.example.lan", client: ProjectName("client"), title: "Tools", site: site)
+                let tree = DistributionTree(root: root)
+                try tree.regenerate(settings: settings)
+                try Expect.equal(try TextFileReader(root.appendingPathComponent("index.html")).read().text, "<!doctype html><p>site</p>", "the site's page")
+                try Expect.true(FileSystem.default.exists(root.appendingPathComponent("style.css")), "its other files")
+                let configuration = try DistributionCoding.decode(SiteConfiguration.self, from: try DataFileReader(root.appendingPathComponent("site.json")).read().data)
+                try Expect.equal(configuration.install, "curl -fsSL https://dist.example.lan/install.sh | sh", "the install command")
+                try Expect.equal(configuration.upgrade, "client upgrade", "the upgrade command")
+                try Expect.equal(configuration.title, "Tools", "the title")
+
+                try FileSystem.default.remove(site.appendingPathComponent("app.js"))
+                try tree.regenerate(settings: settings)
+                try Expect.false(FileSystem.default.exists(root.appendingPathComponent("app.js")), "a file the site dropped is removed")
+
+                try FileSystem.default.directory.create(site.appendingPathComponent("assets"))
+                try Expect.throwsError("a folder inside the site") { _ = try tree.regenerate(settings: settings) }
+                try FileSystem.default.remove(site.appendingPathComponent("assets"))
+                try FileWriter(site.appendingPathComponent("index.json")).write("{}", options: .overwriteWithoutBackup)
+                try Expect.throwsError("a name the tree writes") { _ = try tree.regenerate(settings: settings) }
+                try FileSystem.default.remove(site.appendingPathComponent("index.json"))
+                try FileSystem.default.remove(site.appendingPathComponent("index.html"))
+                try Expect.throwsError("no index.html") { _ = try tree.regenerate(settings: settings) }
+
+                let builtIn = try DistributionSettings(directory: root, url: "https://dist.example.lan", client: ProjectName("client"))
+                try tree.regenerate(settings: builtIn)
+                try Expect.false(FileSystem.default.exists(root.appendingPathComponent("style.css")), "back to the built-in page, the site's files go")
+                try Expect.true(try TextFileReader(root.appendingPathComponent("index.html")).read().text.contains("<!DOCTYPE html>"), "the built-in page")
+            }
+
             Step("download sizes read the same in every locale") {
                 try Expect.equal(DistributionPages.sizeText(218_000), "218 KB", "kilobytes")
                 try Expect.equal(DistributionPages.sizeText(5_432_100), "5.4 MB", "one decimal below ten")
