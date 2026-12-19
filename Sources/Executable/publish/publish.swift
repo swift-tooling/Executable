@@ -348,7 +348,9 @@ public enum Publish {
         return (release, final)
     }
 
-    /// `syncer <route>`, streamed; false when publishing stays local.
+    /// `syncer <route> --yes`, streamed; false when publishing stays local. Running `sbm publish`
+    /// is the confirmation: syncer still prints its preflight, but the pseudo-terminal it runs on
+    /// has no input, so its own question would wait forever.
     static func push(settings: DistributionSettings, local: Bool, output: TextSink) async throws -> Bool {
         guard !local else {
             output.line("Not pushed (--local).")
@@ -359,11 +361,11 @@ public enum Publish {
             return false
         }
         output.line("")
-        output.line("syncer \(route)")
+        output.line("syncer \(route) --yes")
         let result = try await ProcessRunner().run(
             .init(
                 executable: .path("/usr/bin/env"),
-                arguments: ["syncer", route],
+                arguments: ["syncer", route, "--yes"],
                 io: .pseudoTerminal,
                 outputLimit: .max
             ),
