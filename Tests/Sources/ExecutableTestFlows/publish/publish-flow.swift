@@ -122,7 +122,7 @@ extension ExecutableFlowSuite {
                 let script = try TextFileReader(installer).read().text
                 try Expect.true(script.contains("base='https://dist.example.lan'"), "base url")
                 try Expect.true(script.contains("  darwin-arm64) minimum=26.0 ;;"), "minimum from the client's newest artifact")
-                try Expect.true(script.contains(#""$work/bin/$client" install "$client" --bootstrap "$work/archive.tar.gz""#), "hands off to the client")
+                try Expect.true(script.contains(#""$work/bin/$client" install "$client" --bootstrap "$work/archive.tar.gz" --source "$base""#), "hands off to the client")
                 let syntax = try await ProcessRunner().run(.init(executable: .path("/bin/sh"), arguments: ["-n", installer.path]))
                 try Expect.true(syntax.isSuccess, "sh -n accepts install.sh: \(syntax.stderrText)")
             }

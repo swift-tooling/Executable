@@ -111,7 +111,8 @@ public enum DistributionPages {
 
     /// `install.sh`: picks this machine's platform, checks its macOS version, downloads the
     /// client's newest archive from `<client>/latest`, verifies the SHA-256 and hands the
-    /// archive to the client: `<client> install <client> --bootstrap <archive>`.
+    /// archive to the client, which remembers where it came from:
+    /// `<client> install <client> --bootstrap <archive> --source <url>`.
     public static func installer(client: Project, settings: DistributionSettings) -> String {
         let minimums = LatestFile.entries(for: client).compactMap { entry -> String? in
             guard entry.platform.system == .darwin,
@@ -172,7 +173,7 @@ public enum DistributionPages {
         actual=$(shasum -a 256 "$work/archive.tar.gz" | awk '{ print $1 }')
         [ "$actual" = "$sha" ] || fail "checksum mismatch for $path"
         tar -xzf "$work/archive.tar.gz" -C "$work" bin
-        "$work/bin/$client" install "$client" --bootstrap "$work/archive.tar.gz"
+        "$work/bin/$client" install "$client" --bootstrap "$work/archive.tar.gz" --source "$base"
 
         """
     }
