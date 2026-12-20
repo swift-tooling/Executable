@@ -45,6 +45,8 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         [
             about("Run the test products of the nested Tests/ package, as declared in its package.frame (debug)."),
             try params(Options.self),
+            example("sbm test", description: "The Tests/ package's primary product."),
+            example("sbm test --group flows", description: "One group of test products."),
         ]
     }
 

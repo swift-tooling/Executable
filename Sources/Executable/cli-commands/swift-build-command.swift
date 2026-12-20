@@ -202,6 +202,10 @@ public enum SwiftBuildCommand: BoundArgumentCommand {
             try params(
                 Options.self
             ),
+            example("sbm build", description: "Build as package.frame says, and deploy what it says to deploy."),
+            example("sbm build --release -l", description: "A release build that stays in .build."),
+            example("sbm -t", description: "Test first; a failure stops the build and the deploy."),
+            example("sbm build -r ~/main/programming -n", description: "List the packages below that changed, without building them."),
         ]
     }
 

@@ -16,6 +16,7 @@ public enum SwiftReleaseCommand: RunnableArgumentCommand {
                 as: String.self,
                 help: "The version to release: major.minor.patch (a leading v is accepted, never written)"
             ),
+            example("sbm release 1.4.0", description: "Tag HEAD as 1.4.0 and push the tag; sbm publish builds from it."),
         ]
     }
 

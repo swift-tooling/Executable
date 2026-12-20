@@ -65,6 +65,8 @@ public enum SwiftPackGetCommand: BoundArgumentCommand {
             try params(
                 Options.self
             ),
+            example("sbm pack -b", description: "Update the dependencies, then build."),
+            example("sbm pack -t -b", description: "Update, test, and build only if the tests pass."),
         ]
     }
 

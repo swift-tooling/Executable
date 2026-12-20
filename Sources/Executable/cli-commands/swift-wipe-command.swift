@@ -31,7 +31,9 @@ public enum SwiftWipeAllCommand: BoundArgumentCommand {
 
     public static func components() throws -> [CommandComponentLowerable] {
         [about("Delete .build and .index-build of the package and its Tests/ and Benchmarks/ (-r: every package below). Other scopes: sbm wipe main (the package only), sbm wipe extra (Tests/ and Benchmarks/ only), sbm wipe caches (SwiftPM's global cache)."),
-         try params(SwiftWipePackageCommand.Options.self)]
+         try params(SwiftWipePackageCommand.Options.self),
+         example("sbm wipe -y", description: "This package's builds, without asking."),
+         example("sbm wipe all -r ~/main -n", description: "List every build below ~/main that would go, with sizes.")]
     }
 
     public static func run(_ options: SwiftWipePackageCommand.Options, invocation: ParsedInvocation) async throws {
@@ -59,7 +61,8 @@ public enum SwiftWipeExtraCommand: BoundArgumentCommand {
 
     public static func components() throws -> [CommandComponentLowerable] {
         [about("Delete .build and .index-build of Tests/ and Benchmarks/ only (their package.frame must say tests/benchmarks); the main build stays (-r: every one below)."),
-         try params(SwiftWipePackageCommand.Options.self)]
+         try params(SwiftWipePackageCommand.Options.self),
+         example("sbm wipe extra -r ~/main -y", description: "Every test and benchmark build below ~/main.")]
     }
 
     public static func run(_ options: SwiftWipePackageCommand.Options, invocation: ParsedInvocation) async throws {

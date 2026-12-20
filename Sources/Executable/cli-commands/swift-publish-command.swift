@@ -48,6 +48,9 @@ public enum SwiftPublishCommand: BoundArgumentCommand {
                 "Publish the package.frame .distribute products: a release build of the tagged, pushed HEAD, checked against the minimum macOS, packed into the distribution tree (settings.frame .distribution), which is regenerated and pushed with syncer <route>. --check builds and checks only."
             ),
             try params(Options.self),
+            example("sbm publish --check", description: "Build and check only; no tag needed, nothing written."),
+            example("sbm publish", description: "Publish the tagged HEAD and push the tree."),
+            example("sbm publish --index", description: "Regenerate the pages and index from the tree as it is, and push it."),
         ]
     }
 
