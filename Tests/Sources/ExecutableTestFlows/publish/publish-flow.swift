@@ -327,6 +327,38 @@ extension ExecutableFlowSuite {
                 try Expect.true(try TextFileReader(root.appendingPathComponent("index.html")).read().text.contains("<!DOCTYPE html>"), "the built-in page")
             }
 
+            Step("release notes are the package's commits since the previous release") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                let package = root.appendingPathComponent("tool", isDirectory: true)
+                let other = root.appendingPathComponent("other", isDirectory: true)
+                func git(_ arguments: [String]) async throws {
+                    let result = try await ProcessRunner().run(.init(
+                        executable: .path("/usr/bin/git"),
+                        arguments: ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"] + arguments,
+                        workingDirectory: root
+                    ))
+                    guard result.isSuccess else { throw PublishFlowError.git(result.stderrText) }
+                }
+                func commit(_ folder: URL, _ file: String, _ subject: String) async throws {
+                    try FileWriter(folder.appendingPathComponent(file)).write(subject, options: .overwriteWithoutBackup)
+                    try await git(["add", "-A"])
+                    try await git(["commit", "-q", "-m", subject])
+                }
+                try await git(["init", "-q"])
+                try await commit(package, "a", "First version")
+                try await git(["tag", "-a", "1.0.0", "-m", "1.0.0"])
+                try await commit(package, "b", "Read amounts from stdin")
+                try await commit(other, "c", "Something in another package")
+                try await commit(package, "d", "bump pins")
+                try await commit(package, "e", "Fix the --json flag")
+
+                let notes = try await Publish.releaseNotes(at: package, version: .init(major: 1, minor: 1, patch: 0))
+                try Expect.equal(notes, ["Fix the --json flag", "Read amounts from stdin"], "this package's commits since 1.0.0, newest first, no pin bumps")
+                let first = try await Publish.releaseNotes(at: package, version: .init(major: 1, minor: 0, patch: 0))
+                try Expect.equal(first.last, "First version", "a first release gets its history")
+            }
+
             Step("download sizes read the same in every locale") {
                 try Expect.equal(DistributionPages.sizeText(218_000), "218 KB", "kilobytes")
                 try Expect.equal(DistributionPages.sizeText(5_432_100), "5.4 MB", "one decimal below ten")
@@ -356,6 +388,7 @@ extension ExecutableFlowSuite {
 
 enum PublishFlowError: Error {
     case notAPackage
+    case git(String)
 }
 
 /// Distribution trees in a scratch directory, with releases written the way `sbm publish` writes them.

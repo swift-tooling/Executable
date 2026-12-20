@@ -258,11 +258,33 @@ public enum Publish {
     @_spi(Testing) public struct ReleasePoint: Sendable {
         public let version: PublishedVersion
         public let commit: String
+        public let notes: [String]
 
-        public init(version: PublishedVersion, commit: String) {
+        public init(version: PublishedVersion, commit: String, notes: [String] = []) {
             self.version = version
             self.commit = commit
+            self.notes = notes
         }
+    }
+
+    /// What changed in `version`: the subjects of the commits since the previous release tag
+    /// that touch the package's own folder, newest first. Merges and pin bumps ("bump …") are left
+    /// out; at most 30. A first release gets its most recent history.
+    @_spi(Testing) public static func releaseNotes(at project: URL, version: ObjectVersion) async throws -> [String] {
+        let tags = try await GitRepo.gitOut(project, ["tag", "--merged", "HEAD", "--list"])
+            .split(whereSeparator: \.isNewline)
+            .compactMap { tag -> (String, ObjectVersion)? in
+                let name = tag.trimmingCharacters(in: .whitespaces)
+                return ReleaseTag.version(of: name).map { (name, $0) }
+            }
+        let previous = tags.filter { $0.1 < version }.max { $0.1 < $1.1 }?.0
+        let range = previous.map { "\($0)..HEAD" } ?? "HEAD"
+        return try await GitRepo.gitOut(project, ["log", "--no-merges", "--format=%s", "-n", "60", range, "--", "."])
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.lowercased().hasPrefix("bump ") }
+            .prefix(30)
+            .map { String($0) }
     }
 
     /// The release HEAD is: clean, on its upstream, with a release tag pointing at it.
@@ -279,7 +301,8 @@ public enum Publish {
         }
         let divergence = try await GitRepo.divergence(project)
         guard divergence.ahead == 0 else { throw PublishError.unpushed(divergence.ahead) }
-        return ReleasePoint(version: PublishedVersion(version), commit: commit)
+        let notes = (try? await releaseNotes(at: project, version: version)) ?? []
+        return ReleasePoint(version: PublishedVersion(version), commit: commit, notes: notes)
     }
 
     /// A release build of exactly the distributed products, signed as package.frame says.
@@ -443,7 +466,7 @@ public enum Publish {
             apps: apps,
             minimum: minimums.count == binaries.count ? minimums.max() : nil
         )
-        let release = try Release(version: point.version, commit: point.commit, published: published, artifacts: [artifact])
+        let release = try Release(version: point.version, commit: point.commit, published: published, artifacts: [artifact], notes: point.notes)
         let manifest = ReleaseManifest(project: distribution.name, summary: distribution.summary, kind: .tool, release: release)
         try FileWriter(releaseStage.appendingPathComponent(ReleaseManifest.fileName))
             .write(try DistributionCoding.encode(manifest), options: .overwriteWithoutBackup)
