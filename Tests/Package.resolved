@@ -16,7 +16,7 @@
       "location" : "https://github.com/swift-lco/Arguments.git",
       "state" : {
         "branch" : "master",
-        "revision" : "2bda081993ca8d248718908ccc832e074a10232d"
+        "revision" : "78538b871eebacf3fe749f51f3ed5c52d2bdb81f"
       }
     },
     {
@@ -52,7 +52,7 @@
       "location" : "https://github.com/swift-dist/Distribution.git",
       "state" : {
         "branch" : "master",
-        "revision" : "30a68bfcc7effc0af2c3958cd99c55dd1abf832c"
+        "revision" : "bf0471c98a9a4b10c6f24588661eb743076704e6"
       }
     },
     {

@@ -244,6 +244,46 @@ extension ExecutableFlowSuite {
                 try Expect.equal(try tree.manifests().map(\.release), [replaced.release], "--replace swaps the release")
             }
 
+            Step("a product's manual comes from help --json, is stored beside the release, and is optional") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                let manual = #"{"schema":1,"tool":"tool","command":{"name":"tool","path":["tool"],"usage":"tool <subcommand>","arguments":[],"examples":[],"commands":[{"name":"go","path":["tool","go"],"usage":"tool go","arguments":[],"examples":[],"commands":[]}]}}"#
+                let answers = root.appendingPathComponent(".fixture/tool")
+                let silent = root.appendingPathComponent(".fixture/quiet")
+                let other = root.appendingPathComponent(".fixture/newer")
+                try FileWriter(answers).write("#!/bin/sh\n[ \"$1 $2\" = \"help --json\" ] && printf '%s' '\(manual)'\n", options: .overwriteWithoutBackup)
+                try FileWriter(silent).write("#!/bin/sh\necho 'usage: quiet'\n", options: .overwriteWithoutBackup)
+                try FileWriter(other).write("#!/bin/sh\nprintf '%s' '\(manual.replacingOccurrences(of: "\"schema\":1", with: "\"schema\":2"))'\n", options: .overwriteWithoutBackup)
+                let chmod = try await ProcessRunner().run(.init(executable: .path("/bin/chmod"), arguments: ["+x", answers.path, silent.path, other.path]))
+                try Expect.true(chmod.isSuccess, "fixtures are executable")
+
+                let products = ["tool", "quiet", "newer"]
+                let checked = try zip(products, [answers, silent, other]).map {
+                    Publish.CheckedBinary(product: try ProductName($0.0), binary: $0.1, minimum: nil, size: 0)
+                }
+                let distribution = try PackageDistribution(
+                    name: ProjectName("tool"),
+                    products: products.map { try ProductName($0) },
+                    summary: "Does things",
+                    platforms: [.darwin_arm64],
+                    minimum: PlatformVersion("26.0"),
+                    links: []
+                )
+                let manuals = await Publish.manuals(of: checked, distribution: distribution, output: .discard)
+                try Expect.equal(manuals.keys.map(\.raw).sorted(), ["tool"], "only the product that answers with schema 1")
+
+                let tree = DistributionTree(root: root)
+                let point = Publish.ReleasePoint(version: try PublishedVersion("0.2.0"), commit: "0123abcd")
+                let packed = try await Publish.pack(checked, distribution: distribution, platform: .darwin_arm64, release: point, tree: tree, replace: false, manuals: manuals)
+                try Expect.equal(packed.release.manuals.map(\.raw), ["tool"], "the release lists its manuals")
+                let stored = try TextFileReader(packed.directory.appendingPathComponent("manual/tool.json")).read().text
+                try Expect.true(stored.contains("\"usage\" : \"tool go\""), "the manual is stored, readable")
+                try Expect.equal(try tree.manifests().map(\.release), [packed.release], "the tree accepts it")
+
+                try FileSystem.default.remove(packed.directory.appendingPathComponent("manual/tool.json"))
+                try Expect.throwsError("a listed manual that is missing") { _ = try tree.manifests() }
+            }
+
             Step("an app is assembled with the release version, signed, verified and packed") {
                 let root = try PublishFixture.tree()
                 defer { try? FileSystem.default.remove(root) }

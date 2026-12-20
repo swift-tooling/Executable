@@ -60,6 +60,10 @@ public struct DistributionTree: Sendable {
                 for artifact in manifest.release.artifacts where !FileSystem.default.exists(url(artifact.path)) {
                     throw DistributionTreeError.missing_artifact(url(artifact.path))
                 }
+                for product in manifest.release.manuals {
+                    let manual = url(ReleaseManifest.manualPath(project: project, version: version, product: product))
+                    guard FileSystem.default.exists(manual) else { throw DistributionTreeError.missing_artifact(manual) }
+                }
                 manifests.append(manifest)
             }
         }

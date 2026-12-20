@@ -1,3 +1,4 @@
+import Arguments
 import Distribution
 import Foundation
 import Interfaces
@@ -71,6 +72,7 @@ public enum Publish {
             output: output
         )
 
+        let manuals = await manuals(of: checked, distribution: distribution, output: output)
         let published = try await pack(
             checked,
             distribution: distribution,
@@ -79,7 +81,8 @@ public enum Publish {
             tree: tree,
             replace: options.replace,
             project: project,
-            signing: configuration.signing
+            signing: configuration.signing,
+            manuals: manuals
         )
         let regenerated = try tree.regenerate(settings: settings)
         output.line("Published \(published.directory.path)".ansi(.green))
@@ -388,6 +391,41 @@ public enum Publish {
         return checked
     }
 
+    /// Each distributed product's manual: what `<product> help --json` prints, when that is a
+    /// manual of a schema this build reads. A product without one (not built on Arguments, or
+    /// older) simply has none; publishing never fails on it. Runs the built binary, beside its
+    /// resource bundles, with no input and a short timeout.
+    @_spi(Testing) public static func manuals(
+        of binaries: [CheckedBinary],
+        distribution: PackageDistribution,
+        output: TextSink = .standard
+    ) async -> [ProductName: Data] {
+        var manuals: [ProductName: Data] = [:]
+        for binary in binaries where distribution.products.contains(binary.product) {
+            let result = try? await ProcessRunner().run(.init(
+                executable: .path(binary.binary.path),
+                arguments: ["help", "--json"],
+                input: .none,
+                outputLimit: 4 * 1024 * 1024,
+                timeout: .seconds(10)
+            ))
+            guard let result, result.isSuccess,
+                  let manual = try? JSONDecoder().decode(ArgumentManual.self, from: result.stdout),
+                  manual.schema == ArgumentManual.currentSchema,
+                  let json = try? manual.json() else {
+                output.line("    no manual for \(binary.product) (it doesn't answer 'help --json')".ansi(.brightBlack))
+                continue
+            }
+            manuals[binary.product] = Data((json + "\n").utf8)
+            output.line("    manual for \(binary.product): \(Self.count(manual.command)) commands".ansi(.brightBlack))
+        }
+        return manuals
+    }
+
+    private static func count(_ command: ArgumentManual.Command) -> Int {
+        1 + command.commands.map(count).reduce(0, +)
+    }
+
     /// The archive and `release.json`, staged under a hidden directory of the tree and moved into
     /// place in one rename, so a failed publish leaves the tree as it was.
     @_spi(Testing) public static func pack(
@@ -398,7 +436,8 @@ public enum Publish {
         tree: DistributionTree,
         replace: Bool,
         project: URL? = nil,
-        signing: PackageSigning? = nil
+        signing: PackageSigning? = nil,
+        manuals: [ProductName: Data] = [:]
     ) async throws -> (release: Release, directory: URL) {
         let staging = tree.root.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileSystem.default.remove(staging) }
@@ -466,7 +505,18 @@ public enum Publish {
             apps: apps,
             minimum: minimums.count == binaries.count ? minimums.max() : nil
         )
-        let release = try Release(version: point.version, commit: point.commit, published: published, artifacts: [artifact], notes: point.notes)
+        let manualDirectory = releaseStage.appendingPathComponent("manual", isDirectory: true)
+        for (product, manual) in manuals where tools.contains(where: { $0.product == product }) {
+            try FileWriter(manualDirectory.appendingPathComponent("\(product.raw).json")).write(manual, options: .overwriteWithoutBackup)
+        }
+        let release = try Release(
+            version: point.version,
+            commit: point.commit,
+            published: published,
+            artifacts: [artifact],
+            notes: point.notes,
+            manuals: manuals.keys.filter { product in tools.contains { $0.product == product } }
+        )
         let manifest = ReleaseManifest(project: distribution.name, summary: distribution.summary, kind: .tool, release: release)
         try FileWriter(releaseStage.appendingPathComponent(ReleaseManifest.fileName))
             .write(try DistributionCoding.encode(manifest), options: .overwriteWithoutBackup)
