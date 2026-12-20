@@ -73,6 +73,7 @@ public enum Publish {
         )
 
         let manuals = await manuals(of: checked, distribution: distribution, output: output)
+        try await checkExamples(of: checked, with: manuals)
         let published = try await pack(
             checked,
             distribution: distribution,
@@ -420,6 +421,27 @@ public enum Publish {
             output.line("    manual for \(binary.product): \(Self.count(manual.command)) commands".ansi(.brightBlack))
         }
         return manuals
+    }
+
+    /// Every program with a manual checks its own examples (`help --check-examples`); a release
+    /// with an example that doesn't work isn't published.
+    @_spi(Testing) public static func checkExamples(
+        of binaries: [CheckedBinary],
+        with manuals: [ProductName: Data]
+    ) async throws {
+        var problems: [String] = []
+        for binary in binaries where manuals[binary.product] != nil {
+            let result = try await ProcessRunner().run(.init(
+                executable: .path(binary.binary.path),
+                arguments: ["help", "--check-examples"],
+                input: .none,
+                timeout: .seconds(10)
+            ))
+            guard !result.isSuccess else { continue }
+            let said = (result.stderrText + result.stdoutText).trimmingCharacters(in: .whitespacesAndNewlines)
+            problems.append("\(binary.product): \(said.isEmpty ? "help --check-examples failed" : said)")
+        }
+        guard problems.isEmpty else { throw PublishError.checks_failed(problems) }
     }
 
     private static func count(_ command: ArgumentManual.Command) -> Int {

@@ -251,7 +251,7 @@ extension ExecutableFlowSuite {
                 let answers = root.appendingPathComponent(".fixture/tool")
                 let silent = root.appendingPathComponent(".fixture/quiet")
                 let other = root.appendingPathComponent(".fixture/newer")
-                try FileWriter(answers).write("#!/bin/sh\n[ \"$1 $2\" = \"help --json\" ] && printf '%s' '\(manual)'\n", options: .overwriteWithoutBackup)
+                try FileWriter(answers).write("#!/bin/sh\n[ \"$1 $2\" = \"help --json\" ] && printf '%s' '\(manual)'\nexit 0\n", options: .overwriteWithoutBackup)
                 try FileWriter(silent).write("#!/bin/sh\necho 'usage: quiet'\n", options: .overwriteWithoutBackup)
                 try FileWriter(other).write("#!/bin/sh\nprintf '%s' '\(manual.replacingOccurrences(of: "\"schema\":1", with: "\"schema\":2"))'\n", options: .overwriteWithoutBackup)
                 let chmod = try await ProcessRunner().run(.init(executable: .path("/bin/chmod"), arguments: ["+x", answers.path, silent.path, other.path]))
@@ -282,6 +282,12 @@ extension ExecutableFlowSuite {
 
                 try FileSystem.default.remove(packed.directory.appendingPathComponent("manual/tool.json"))
                 try Expect.throwsError("a listed manual that is missing") { _ = try tree.manifests() }
+
+                try await Publish.checkExamples(of: checked, with: manuals)
+                try FileWriter(answers).write("#!/bin/sh\n[ \"$2\" = \"--check-examples\" ] && { echo 'tool go --nope: it does not parse' >&2; exit 1; }\nprintf '%s' '\(manual)'\n", options: .overwriteWithoutBackup)
+                try await Expect.throwsError("a program whose examples don't work") {
+                    try await Publish.checkExamples(of: checked, with: manuals)
+                }
             }
 
             Step("an app is assembled with the release version, signed, verified and packed") {
