@@ -37,11 +37,14 @@ public struct PackageDistribution: Sendable, Equatable {
         public let bundle: ProductName
         /// Relative to the package; its `CFBundleExecutable` must name `product`.
         public let infoPlist: String
+        /// An .icns file relative to the package; the bundle's icon.
+        public let icon: String?
 
-        public init(product: ProductName, bundle: ProductName, infoPlist: String) {
+        public init(product: ProductName, bundle: ProductName, infoPlist: String, icon: String? = nil) {
             self.product = product
             self.bundle = bundle
             self.infoPlist = infoPlist
+            self.icon = icon
         }
     }
 
@@ -152,12 +155,14 @@ extension PackageFrame {
             let product: String
             let name: String
             let info_plist: String
+            let icon: String?
 
             static var frameSchema: Frame.Schema {
                 .object([
                     .init("product", .string, required: true, summary: "The executable product the app runs."),
                     .init("name", .string, required: true, summary: "The app's name; the bundle is <name>.app."),
                     .init("info_plist", .string, required: true, summary: "Info.plist relative to the package; CFBundleExecutable must name the product. sbm sets the version from the release."),
+                    .init("icon", .string, summary: "The app's icon, an .icns file relative to the package; sbm names it in the Info.plist."),
                 ], summary: "An executable product published as a signed .app.")
             }
         }
@@ -172,7 +177,7 @@ extension PackageFrame {
                 uniqueKeysWithValues: distribution.links.map { ($0.name.raw, $0.target.raw) }
             )
             apps = distribution.apps.isEmpty ? nil : distribution.apps.map {
-                AppFields(product: $0.product.raw, name: String($0.bundle.raw.dropLast(".app".count)), info_plist: $0.infoPlist)
+                AppFields(product: $0.product.raw, name: String($0.bundle.raw.dropLast(".app".count)), info_plist: $0.infoPlist, icon: $0.icon)
             }
             hooks = distribution.hooks.isEmpty ? nil : HookFields(before: distribution.hooks[.before], after: distribution.hooks[.after])
         }
@@ -192,7 +197,8 @@ extension PackageFrame {
                 PackageDistribution.App(
                     product: try parse("apps.product", app.product) { try ProductName($0) },
                     bundle: try parse("apps.name", app.name) { try ProductName("\($0).app") },
-                    infoPlist: app.info_plist
+                    infoPlist: app.info_plist,
+                    icon: app.icon
                 )
             }
             guard let first = products.first?.raw ?? apps.first.map({ String($0.bundle.raw.dropLast(".app".count)).lowercased() }) else {

@@ -297,6 +297,8 @@ extension ExecutableFlowSuite {
                 let plist: [String: Any] = ["CFBundleExecutable": "ToolApp", "CFBundleIdentifier": "com.example.toolapp", "CFBundleName": "Tool"]
                 try FileWriter(project.appendingPathComponent("Support/Info.plist"))
                     .write(try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), options: .overwriteWithoutBackup)
+                try FileWriter(project.appendingPathComponent("Support/Tool.icns")).write("icns, for tests", options: .overwriteWithoutBackup)
+                try FileWriter(project.appendingPathComponent("Support/Tool.png")).write("a png", options: .overwriteWithoutBackup)
                 let checked = [
                     Publish.CheckedBinary(product: try ProductName("tool"), binary: URL(fileURLWithPath: "/usr/bin/true"), minimum: nil, size: 0),
                     Publish.CheckedBinary(product: try ProductName("ToolApp"), binary: URL(fileURLWithPath: "/usr/bin/true"), minimum: nil, size: 0),
@@ -308,7 +310,7 @@ extension ExecutableFlowSuite {
                     platforms: [.darwin_arm64],
                     minimum: PlatformVersion("26.0"),
                     links: [],
-                    apps: [PackageDistribution.App(product: ProductName("ToolApp"), bundle: ProductName("Tool.app"), infoPlist: "Support/Info.plist")]
+                    apps: [PackageDistribution.App(product: ProductName("ToolApp"), bundle: ProductName("Tool.app"), infoPlist: "Support/Info.plist", icon: "Support/Tool.icns")]
                 )
                 let point = Publish.ReleasePoint(version: try PublishedVersion("1.2.3"), commit: "0123abcd")
                 let packed = try await Publish.pack(checked, distribution: distribution, platform: .darwin_arm64, release: point, tree: DistributionTree(root: root), replace: false, project: project)
@@ -324,6 +326,17 @@ extension ExecutableFlowSuite {
                 let info = try PropertyListSerialization.propertyList(from: try DataFileReader(app.appendingPathComponent("Contents/Info.plist")).read().data, format: nil) as? [String: Any]
                 try Expect.equal(info?["CFBundleShortVersionString"] as? String, "1.2.3", "the release version is written in")
                 try Expect.true(FileSystem.default.exists(app.appendingPathComponent("Contents/MacOS/ToolApp")), "the executable is in place")
+                try Expect.equal(info?["CFBundleIconFile"] as? String, "AppIcon.icns", "the icon is named")
+                try Expect.equal(try TextFileReader(app.appendingPathComponent("Contents/Resources/AppIcon.icns")).read().text, "icns, for tests", "and inside")
+                for icon in ["Support/Tool.png", "Support/None.icns"] {
+                    let refused = try PackageDistribution(
+                        name: ProjectName("tool"), products: [], summary: "", platforms: [.darwin_arm64], minimum: nil, links: [],
+                        apps: [PackageDistribution.App(product: ProductName("ToolApp"), bundle: ProductName("Tool.app"), infoPlist: "Support/Info.plist", icon: icon)]
+                    )
+                    try await Expect.throwsError(icon) {
+                        _ = try await Publish.pack(checked, distribution: refused, platform: .darwin_arm64, release: Publish.ReleasePoint(version: try PublishedVersion("1.2.5"), commit: "0123abcd"), tree: DistributionTree(root: root), replace: false, project: project)
+                    }
+                }
                 let verify = try await ProcessRunner().run(.init(executable: .path("/usr/bin/codesign"), arguments: ["--verify", "--strict", "--deep", app.path]))
                 try Expect.true(verify.isSuccess, "the unpacked app's signature verifies: \(verify.stderrText)")
 

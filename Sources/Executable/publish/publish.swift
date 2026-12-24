@@ -147,6 +147,8 @@ public enum Publish {
         return checked
     }
 
+    static let iconFile = "AppIcon.icns"
+
     /// `<bundle>.app` in `directory`: the product's binary as `Contents/MacOS/<CFBundleExecutable>`,
     /// the package's Info.plist with this release's version, the binary's resource bundles in
     /// `Contents/Resources`, signed as one bundle and verified (`codesign --verify --strict`).
@@ -172,6 +174,17 @@ public enum Publish {
         }
         plist["CFBundleShortVersionString"] = version
         plist["CFBundleVersion"] = version
+        var icon: Data?
+        if let path = app.icon {
+            let file = URL(fileURLWithPath: path, relativeTo: project).standardizedFileURL
+            let image = try DataFileReader(file).read(options: .init(missingFilePolicy: .returnEmpty))
+            guard image.existed else { throw PublishError.app_failed(app.bundle.raw, "its icon \(file.path) doesn't exist") }
+            guard image.data.starts(with: Data("icns".utf8)) else {
+                throw PublishError.app_failed(app.bundle.raw, "its icon \(file.lastPathComponent) isn't an .icns file (iconutil -c icns makes one)")
+            }
+            icon = image.data
+            plist["CFBundleIconFile"] = Self.iconFile
+        }
 
         let bundle = directory.appendingPathComponent(app.bundle.raw, isDirectory: true)
         let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
@@ -181,6 +194,9 @@ public enum Publish {
             options: .overwriteWithoutBackup
         )
         try FileSystem.default.copy(binary.binary, to: contents.appendingPathComponent("MacOS").appendingPathComponent(executable))
+        if let icon {
+            try FileWriter(contents.appendingPathComponent("Resources").appendingPathComponent(Self.iconFile)).write(icon, options: .overwriteWithoutBackup)
+        }
         if !binary.resources.isEmpty {
             let resources = contents.appendingPathComponent("Resources", isDirectory: true)
             try FileSystem.default.directory.create(resources)
