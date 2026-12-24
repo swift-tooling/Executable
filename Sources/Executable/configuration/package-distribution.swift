@@ -23,6 +23,10 @@ public struct PackageDistribution: Sendable, Equatable {
     public let links: [Artifact.Link]
     /// Apps built from executable products and installed into the Applications folder.
     public let apps: [App]
+    /// Scripts `depaix` runs on the installing machine, relative to the package.
+    ///
+    ///     .hooks = .{ .after = "Support/hooks/after.sh" },
+    public let hooks: [InstallHook: String]
 
     /// `.distribute.apps`: an executable product as a signed `.app`.
     ///
@@ -48,7 +52,8 @@ public struct PackageDistribution: Sendable, Equatable {
         platforms: [Platform],
         minimum: PlatformVersion?,
         links: [Artifact.Link],
-        apps: [App] = []
+        apps: [App] = [],
+        hooks: [InstallHook: String] = [:]
     ) throws(PackageDistributionError) {
         guard !products.isEmpty || !apps.isEmpty else { throw .no_products }
         guard Set(apps.map(\.bundle)).count == apps.count else { throw .duplicate_product }
@@ -65,6 +70,7 @@ public struct PackageDistribution: Sendable, Equatable {
         self.minimum = minimum
         self.links = links.sorted { $0.name < $1.name }
         self.apps = apps
+        self.hooks = hooks
     }
 
     /// Every executable product the publish builds: the tools, then the apps' products.
@@ -128,6 +134,19 @@ extension PackageFrame {
         let minimum: String?
         let links: [String: String]?
         let apps: [AppFields]?
+        let hooks: HookFields?
+
+        struct HookFields: Codable, Sendable, FrameDescribable {
+            let before: String?
+            let after: String?
+
+            static var frameSchema: Frame.Schema {
+                .object([
+                    .init("before", .string, summary: "Runs before anything changes; when it fails, nothing is installed."),
+                    .init("after", .string, summary: "Runs once the release is in place; when it fails, the next install or upgrade runs it again."),
+                ], summary: "Scripts (relative to the package) that depaix runs on every install and upgrade; they start with #! and must be safe to run again.")
+            }
+        }
 
         struct AppFields: Codable, Sendable, FrameDescribable {
             let product: String
@@ -155,6 +174,7 @@ extension PackageFrame {
             apps = distribution.apps.isEmpty ? nil : distribution.apps.map {
                 AppFields(product: $0.product.raw, name: String($0.bundle.raw.dropLast(".app".count)), info_plist: $0.infoPlist)
             }
+            hooks = distribution.hooks.isEmpty ? nil : HookFields(before: distribution.hooks[.before], after: distribution.hooks[.after])
         }
 
         func distribution() throws -> PackageDistribution {
@@ -190,7 +210,8 @@ extension PackageFrame {
                         target: try parse("links", target) { try ProductName($0) }
                     )
                 },
-                apps: apps
+                apps: apps,
+                hooks: [InstallHook.before: hooks?.before, .after: hooks?.after].compactMapValues { $0 }
             )
         }
 
@@ -199,6 +220,7 @@ extension PackageFrame {
                 .init("products", .array(.string),
                       summary: "Executable products `sbm publish` builds, checks and packs onto PATH."),
                 .init("apps", .array(.of(AppFields.self)), summary: "Executable products published as signed .app bundles, installed into ~/Applications."),
+                .init("hooks", .of(HookFields.self), summary: "Scripts depaix runs on the installing machine, before and after a release is put in place."),
                 .init("name", .string, summary: "The project name clients install (lowercase letters, digits, - and _); the first product's name by default."),
                 .init("summary", .string, summary: "One line for the distribution homepage and `info`."),
                 .init("platforms", .array(.of(DistributePlatform.self)), summary: "Platforms to publish for; .darwin_arm64 by default. Only this machine's platform can be built today."),

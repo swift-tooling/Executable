@@ -56,6 +56,7 @@ public enum Publish {
         let (distribution, platform, minimum) = try target(project: project, configuration: configuration, fallbackMinimum: settings.minimum)
 
         let release = try await releasePoint(at: project)
+        let hooks = try await hooks(of: distribution, project: project)
         let tree = DistributionTree(root: settings.directory)
         let existing = tree.releaseDirectory(project: distribution.name, version: release.version)
         if FileSystem.default.exists(existing), !options.replace {
@@ -83,7 +84,8 @@ public enum Publish {
             replace: options.replace,
             project: project,
             signing: configuration.signing,
-            manuals: manuals
+            manuals: manuals,
+            hooks: hooks
         )
         let regenerated = try tree.regenerate(settings: settings)
         output.line("Published \(published.directory.path)".ansi(.green))
@@ -113,6 +115,9 @@ public enum Publish {
     ) async throws -> [CheckedBinary] {
         let (distribution, platform, minimum) = try target(project: project, configuration: configuration, fallbackMinimum: fallbackMinimum)
         output.line("Checking \(distribution.name) (nothing is written)")
+        for hook in try await hooks(of: distribution, project: project).keys.sorted(by: { $0.rawValue > $1.rawValue }) {
+            output.line("    hook \(hook.rawValue)  \(distribution.hooks[hook] ?? "")".ansi(.brightBlack))
+        }
         let checked = try await buildAndCheck(
             project: project,
             configuration: configuration,
@@ -459,7 +464,8 @@ public enum Publish {
         replace: Bool,
         project: URL? = nil,
         signing: PackageSigning? = nil,
-        manuals: [ProductName: Data] = [:]
+        manuals: [ProductName: Data] = [:],
+        hooks: [InstallHook: Data] = [:]
     ) async throws -> (release: Release, directory: URL) {
         let staging = tree.root.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileSystem.default.remove(staging) }
@@ -490,6 +496,7 @@ public enum Publish {
                 apps.append(app.bundle)
             }
         }
+        try write(hooks, into: payload)
         let published = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         try FileWriter(payload.appendingPathComponent("BUILD")).write(
             [
@@ -506,7 +513,7 @@ public enum Publish {
         let archive = releaseStage.appendingPathComponent(archiveName)
         let tar = try await ProcessRunner().run(.init(
             executable: .path("/usr/bin/tar"),
-            arguments: ["-czf", archive.path, "-C", payload.path] + (FileSystem.default.exists(bin) && !distribution.products.isEmpty ? ["bin"] : []) + (apps.isEmpty ? [] : ["Applications"]) + ["BUILD"],
+            arguments: ["-czf", archive.path, "-C", payload.path] + (FileSystem.default.exists(bin) && !distribution.products.isEmpty ? ["bin"] : []) + (apps.isEmpty ? [] : ["Applications"]) + (hooks.isEmpty ? [] : ["hooks"]) + ["BUILD"],
             // no AppleDouble `._` files for extended attributes
             environment: .inheritedUpdating(["COPYFILE_DISABLE": "1"])
         ))
@@ -525,6 +532,7 @@ public enum Publish {
             links: distribution.links,
             resources: resources.sorted(),
             apps: apps,
+            hooks: Array(hooks.keys),
             minimum: minimums.count == binaries.count ? minimums.max() : nil
         )
         let manualDirectory = releaseStage.appendingPathComponent("manual", isDirectory: true)

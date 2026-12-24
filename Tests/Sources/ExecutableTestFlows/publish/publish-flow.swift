@@ -336,6 +336,41 @@ extension ExecutableFlowSuite {
                 }
             }
 
+            Step("hooks are read from package.frame, checked, and packed as executable scripts") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                let project = root.appendingPathComponent(".package", isDirectory: true)
+                func script(_ name: String, _ text: String) throws {
+                    try FileWriter(project.appendingPathComponent(name)).write(text, options: .overwriteWithoutBackup)
+                }
+                func declared(_ hooks: String) throws -> PackageDistribution {
+                    let source = "import Executable;\nlet package: Package = .{ .distribute = .{ .products = [\"tool\"], .hooks = .{ \(hooks) } } };"
+                    guard case .package(let package) = try PackageFrame.parse(source) else { throw PublishFlowError.notAPackage }
+                    return try Expect.notNil(package.distribution, ".distribute read")
+                }
+                try script("after.sh", "#!/bin/sh\necho after\n")
+                let distribution = try declared(".after = \"after.sh\"")
+                try Expect.equal(distribution.hooks, [.after: "after.sh"], "declared")
+                let hooks = try await Publish.hooks(of: distribution, project: project)
+
+                let checked = [Publish.CheckedBinary(product: try ProductName("tool"), binary: URL(fileURLWithPath: "/usr/bin/true"), minimum: nil, size: 0)]
+                let tree = DistributionTree(root: root)
+                let point = Publish.ReleasePoint(version: try PublishedVersion("1.0.0"), commit: "0123abcd")
+                let packed = try await Publish.pack(checked, distribution: distribution, platform: .darwin_arm64, release: point, tree: tree, replace: false, hooks: hooks)
+                let artifact = try Expect.notNil(packed.release.artifacts.first, "artifact")
+                try Expect.equal(artifact.hooks, [.after], "the release lists its hooks")
+                let listed = try await ProcessRunner().run(.init(executable: .path("/usr/bin/tar"), arguments: ["-tvzf", tree.url(artifact.path).path]))
+                try Expect.true(listed.stdoutText.split(separator: "\n").contains { $0.hasPrefix("-rwxr-xr-x") && $0.hasSuffix("hooks/after") }, "packed, executable")
+
+                try script("bare.sh", "echo no interpreter\n")
+                try script("broken.sh", "#!/bin/sh\nif true; then\n")
+                try FileWriter(root.appendingPathComponent("outside.sh")).write("#!/bin/sh\n", options: .overwriteWithoutBackup)
+                for path in ["bare.sh", "broken.sh", "missing.sh", "../outside.sh"] {
+                    let refused = try declared(".before = \"\(path)\"")
+                    try await Expect.throwsError(path) { _ = try await Publish.hooks(of: refused, project: project) }
+                }
+            }
+
             Step("a site folder replaces the built-in page; site.json carries what it needs") {
                 let root = try PublishFixture.tree()
                 defer { try? FileSystem.default.remove(root) }
