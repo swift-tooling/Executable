@@ -18,13 +18,13 @@ extension Publish {
         for hook in InstallHook.allCases {
             guard let path = distribution.hooks[hook] else { continue }
             let file = FileSystem.default.resolve(project.appendingPathComponent(path))
-            guard file.path.hasPrefix(package) else {
-                problems.append("hook \(hook.rawValue): \(path) is outside the package")
-                continue
-            }
             let read = try DataFileReader(file).read(options: .init(missingFilePolicy: .returnEmpty))
             guard read.existed else {
                 problems.append("hook \(hook.rawValue): \(path) doesn't exist")
+                continue
+            }
+            guard file.path.hasPrefix(package) else {
+                problems.append("hook \(hook.rawValue): \(path) is outside the package")
                 continue
             }
             let first = String(decoding: read.data.prefix { $0 != 0x0A }, as: UTF8.self)
