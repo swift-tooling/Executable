@@ -17,6 +17,8 @@ import Primitives
 public struct PackageDistribution: Sendable, Equatable {
     public let name: ProjectName
     public let products: [ProductName]
+    /// Executable products packed along but installed only with `depaix install <name> --extras`.
+    public let extras: [ProductName]
     public let summary: String
     public let platforms: [Platform]
     public let minimum: PlatformVersion?
@@ -55,19 +57,21 @@ public struct PackageDistribution: Sendable, Equatable {
         platforms: [Platform],
         minimum: PlatformVersion?,
         links: [Artifact.Link],
+        extras: [ProductName] = [],
         apps: [App] = [],
         hooks: [InstallHook: String] = [:]
     ) throws(PackageDistributionError) {
         guard !products.isEmpty || !apps.isEmpty else { throw .no_products }
         guard Set(apps.map(\.bundle)).count == apps.count else { throw .duplicate_product }
         guard !platforms.isEmpty else { throw .no_platforms }
-        guard Set(products).count == products.count else { throw .duplicate_product }
+        guard Set(products + extras).count == products.count + extras.count else { throw .duplicate_product }
         for link in links {
             guard products.contains(link.target) else { throw .link_without_target(link.name.raw, link.target.raw) }
-            guard !products.contains(link.name) else { throw .link_shadows_product(link.name.raw) }
+            guard !(products + extras).contains(link.name) else { throw .link_shadows_product(link.name.raw) }
         }
         self.name = name
         self.products = products
+        self.extras = extras
         self.summary = summary
         self.platforms = platforms
         self.minimum = minimum
@@ -76,9 +80,14 @@ public struct PackageDistribution: Sendable, Equatable {
         self.hooks = hooks
     }
 
+    /// The executables packed into the archive's `bin/`.
+    public var tools: [ProductName] {
+        products + extras
+    }
+
     /// Every executable product the publish builds: the tools, then the apps' products.
     public var builtProducts: [ProductName] {
-        products + apps.map(\.product).filter { !products.contains($0) }
+        tools + apps.map(\.product).filter { !tools.contains($0) }
     }
 }
 
@@ -94,7 +103,7 @@ public enum PackageDistributionError: Error, Sendable, Equatable, LocalizedError
         switch self {
         case .no_products: "package.frame .distribute needs at least one of .products and .apps."
         case .no_platforms: "package.frame .distribute.platforms must name at least one platform."
-        case .duplicate_product: "package.frame .distribute.products names a product twice."
+        case .duplicate_product: "package.frame .distribute names a product twice (in .products, .extras or .apps)."
         case .invalid(let field, let value, let reason): "package.frame .distribute.\(field) '\(value)': \(reason)"
         case .link_without_target(let name, let target): "package.frame .distribute.links: \(name) points at \(target), which .products doesn't name."
         case .link_shadows_product(let name): "package.frame .distribute.links: \(name) is already a product."
@@ -132,6 +141,7 @@ extension PackageFrame {
     struct DistributeFields: Codable, Sendable, FrameDescribable {
         let name: String?
         let products: [String]?
+        let extras: [String]?
         let summary: String?
         let platforms: [DistributePlatform]?
         let minimum: String?
@@ -170,6 +180,7 @@ extension PackageFrame {
         init(_ distribution: PackageDistribution) {
             name = distribution.name == distribution.products.first.flatMap({ try? ProjectName($0.raw) }) ? nil : distribution.name.raw
             products = distribution.products.isEmpty ? nil : distribution.products.map(\.raw)
+            extras = distribution.extras.isEmpty ? nil : distribution.extras.map(\.raw)
             summary = distribution.summary.isEmpty ? nil : distribution.summary
             platforms = distribution.platforms == [.darwin_arm64] ? nil : distribution.platforms.map(DistributePlatform.init)
             minimum = distribution.minimum?.raw
@@ -216,6 +227,7 @@ extension PackageFrame {
                         target: try parse("links", target) { try ProductName($0) }
                     )
                 },
+                extras: try (extras ?? []).map { value in try parse("extras", value) { try ProductName($0) } },
                 apps: apps,
                 hooks: [InstallHook.before: hooks?.before, .after: hooks?.after].compactMapValues { $0 }
             )
@@ -225,6 +237,7 @@ extension PackageFrame {
             .object([
                 .init("products", .array(.string),
                       summary: "Executable products `sbm publish` builds, checks and packs onto PATH."),
+                .init("extras", .array(.string), summary: "Executable products packed along but put on PATH only by `depaix install <name> --extras`."),
                 .init("apps", .array(.of(AppFields.self)), summary: "Executable products published as signed .app bundles, installed into ~/Applications."),
                 .init("hooks", .of(HookFields.self), summary: "Scripts depaix runs on the installing machine, before and after a release is put in place."),
                 .init("name", .string, summary: "The project name clients install (lowercase letters, digits, - and _); the first product's name by default."),

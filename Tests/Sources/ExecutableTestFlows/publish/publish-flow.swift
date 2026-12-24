@@ -349,6 +349,52 @@ extension ExecutableFlowSuite {
                 }
             }
 
+            Step("extras are read from package.frame, built, and packed apart from the products") {
+                let root = try PublishFixture.tree()
+                defer { try? FileSystem.default.remove(root) }
+                func declared(_ fields: String) throws -> PackageConfiguration {
+                    let source = "import Executable;\nlet package: Package = .{ .distribute = .{ \(fields) } };"
+                    guard case .package(let package) = try PackageFrame.parse(source) else { throw PublishFlowError.notAPackage }
+                    return package
+                }
+                let package = try declared(#".products = ["tool"], .extras = ["helper"]"#)
+                let distribution = try Expect.notNil(package.distribution, ".distribute read")
+                try Expect.equal(distribution.builtProducts.map(\.raw), ["tool", "helper"], "both are built")
+                guard case .package(let again) = try PackageFrame.parse(try PackageFrame.source(package)) else { throw PublishFlowError.notAPackage }
+                try Expect.equal(again, package, "written and read back unchanged")
+                try Expect.throwsError("an extra that is a product") { _ = try declared(#".products = ["a"], .extras = ["a"]"#) }
+
+                func bundle(_ name: String) throws -> URL {
+                    let bundle = root.appendingPathComponent("built/\(name)")
+                    try FileWriter(bundle.appendingPathComponent("data.txt")).write("data", options: .overwriteWithoutBackup)
+                    return bundle
+                }
+                let shared = try bundle("Kit_Shared.bundle")
+                let own = try bundle("Kit_Own.bundle")
+                func binary(_ name: String, _ resources: [URL]) throws -> Publish.CheckedBinary {
+                    let file = root.appendingPathComponent("built/\(name)")
+                    try FileWriter(file).write(name, options: .overwriteWithoutBackup)
+                    return .init(product: try ProductName(name), binary: file, minimum: nil, size: 1, resources: resources)
+                }
+                let packed = try await Publish.pack(
+                    [try binary("tool", [shared]), try binary("helper", [shared, own])],
+                    distribution: distribution,
+                    platform: .darwin_arm64,
+                    release: .init(version: PublishedVersion("1.0.0"), commit: "0123abcd"),
+                    tree: DistributionTree(root: root.appendingPathComponent("tree")),
+                    replace: false
+                )
+                let artifact = packed.release.artifacts[0]
+                try Expect.equal(artifact.products.map(\.raw), ["tool"], "products")
+                try Expect.equal(artifact.resources.map(\.raw), ["Kit_Shared.bundle"], "a shared bundle stays with the products")
+                try Expect.equal(artifact.extras.map(\.raw), ["helper", "Kit_Own.bundle"], "the extra and the bundle only it loads")
+                let archive = packed.directory.appendingPathComponent("tool-darwin-arm64.tar.gz")
+                let listed = try await ProcessRunner().run(.init(executable: .path("/usr/bin/tar"), arguments: ["-tzf", archive.path]))
+                for file in ["bin/tool", "bin/helper", "bin/Kit_Shared.bundle/data.txt", "bin/Kit_Own.bundle/data.txt"] {
+                    try Expect.true(listed.stdoutText.split(separator: "\n").contains(Substring(file)), file)
+                }
+            }
+
             Step("hooks are read from package.frame, checked, and packed as executable scripts") {
                 let root = try PublishFixture.tree()
                 defer { try? FileSystem.default.remove(root) }

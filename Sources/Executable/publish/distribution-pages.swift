@@ -88,6 +88,10 @@ public enum DistributionPages {
                 if !apps.isEmpty {
                     lines.append("    <p class=\"includes\">Includes the \(html(list(apps))) app\(apps.count == 1 ? "" : "s") in Applications.</p>")
                 }
+                let extras = Set(latest.artifacts.flatMap(\.extraProducts)).map(\.raw).sorted()
+                if !extras.isEmpty {
+                    lines.append("    <p class=\"includes\">Extra with --extras: \(html(list(extras))).</p>")
+                }
                 if let client {
                     lines.append("    " + command("\(client.name.raw) install \(project.name.raw)"))
                 } else {

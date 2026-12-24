@@ -142,7 +142,7 @@ public enum Publish {
                 output.line("    \(bundle.lastPathComponent)  assembled, signed and verified".ansi(.brightBlack))
             }
         }
-        let names = distribution.products.map(\.raw) + distribution.apps.map(\.bundle.raw)
+        let names = distribution.tools.map(\.raw) + distribution.apps.map(\.bundle.raw)
         output.line("Checks passed: \(names.joined(separator: ", ")) can be published for macOS \(minimum) and newer.".ansi(.green))
         return checked
     }
@@ -423,7 +423,7 @@ public enum Publish {
         output: TextSink = .standard
     ) async -> [ProductName: Data] {
         var manuals: [ProductName: Data] = [:]
-        for binary in binaries where distribution.products.contains(binary.product) {
+        for binary in binaries where distribution.tools.contains(binary.product) {
             let result = try? await ProcessRunner().run(.init(
                 executable: .path(binary.binary.path),
                 arguments: ["help", "--json"],
@@ -492,13 +492,22 @@ public enum Publish {
         try FileSystem.default.directory.create(releaseStage)
 
         var resources: [ProductName] = []
-        for binary in binaries where distribution.products.contains(binary.product) {
+        var extraResources: [ProductName] = []
+        for binary in binaries where distribution.tools.contains(binary.product) {
             try FileSystem.default.copy(binary.binary, to: bin.appendingPathComponent(binary.product.raw))
             for bundle in binary.resources {
                 let name = try ProductName(bundle.lastPathComponent)
-                guard !resources.contains(name) else { continue }
-                try FileSystem.default.copy(bundle, to: bin.appendingPathComponent(name.raw))
-                resources.append(name)
+                let packed = resources + extraResources
+                if !packed.contains(name) {
+                    try FileSystem.default.copy(bundle, to: bin.appendingPathComponent(name.raw))
+                }
+                // only an extra's own when no product loads it as well
+                if distribution.products.contains(binary.product) {
+                    extraResources.removeAll { $0 == name }
+                    if !resources.contains(name) { resources.append(name) }
+                } else if !packed.contains(name) {
+                    extraResources.append(name)
+                }
             }
         }
         // whole seconds: release.json stores ISO 8601 without fractions, so the release returned
@@ -529,14 +538,14 @@ public enum Publish {
         let archive = releaseStage.appendingPathComponent(archiveName)
         let tar = try await ProcessRunner().run(.init(
             executable: .path("/usr/bin/tar"),
-            arguments: ["-czf", archive.path, "-C", payload.path] + (FileSystem.default.exists(bin) && !distribution.products.isEmpty ? ["bin"] : []) + (apps.isEmpty ? [] : ["Applications"]) + (hooks.isEmpty ? [] : ["hooks"]) + ["BUILD"],
+            arguments: ["-czf", archive.path, "-C", payload.path] + (FileSystem.default.exists(bin) && !distribution.tools.isEmpty ? ["bin"] : []) + (apps.isEmpty ? [] : ["Applications"]) + (hooks.isEmpty ? [] : ["hooks"]) + ["BUILD"],
             // no AppleDouble `._` files for extended attributes
             environment: .inheritedUpdating(["COPYFILE_DISABLE": "1"])
         ))
         guard tar.isSuccess else { throw PublishError.archive_failed(tar.stderrText) }
 
         let archived = try DataFileReader(archive).read()
-        let tools = binaries.filter { distribution.products.contains($0.product) }
+        let tools = binaries.filter { distribution.tools.contains($0.product) }
         let minimums = binaries.compactMap(\.minimum)
         let directory = ReleaseManifest.directory(project: distribution.name, version: point.version)
         let artifact = try Artifact(
@@ -544,9 +553,10 @@ public enum Publish {
             path: ArtifactPath("\(directory.raw)/\(archiveName)"),
             sha256: SHA256Digest.of(archived.data),
             size: archived.byteCount,
-            products: tools.map(\.product),
+            products: distribution.products,
             links: distribution.links,
             resources: resources.sorted(),
+            extras: distribution.extras + extraResources.sorted(),
             apps: apps,
             hooks: Array(hooks.keys),
             minimum: minimums.count == binaries.count ? minimums.max() : nil
