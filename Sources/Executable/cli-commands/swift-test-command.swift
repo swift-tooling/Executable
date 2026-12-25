@@ -53,7 +53,7 @@ public enum SwiftTestCommand: BoundArgumentCommand {
             try params(Options.self),
             example("sbm test", description: "The Tests/ package's primary product."),
             example("sbm test --group flows", description: "One group of test products."),
-            example("sbm test -- --failed-last -v", description: "What follows -- goes to the product (--help lists what it takes)."),
+            example("sbm test -- --failed-last -v", description: "What follows -- goes to the product (sbm test -- help lists what it takes)."),
         ]
     }
 
