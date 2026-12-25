@@ -1,6 +1,6 @@
 import Executable
 import Foundation
-import Testing
+import TestFlows
 import Version
 
 extension ExecutableTestSuite {

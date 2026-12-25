@@ -2,7 +2,7 @@ import Foundation
 @_spi(Testing) import Executable
 import Frame
 import Roots
-import Testing
+import TestFlows
 import Version
 
 enum ExecutableFrameTests {

@@ -1,5 +1,5 @@
 import Foundation
-import Testing
+import TestFlows
 @_spi(Testing) import Executable
 
 extension ExecutableTestSuite {

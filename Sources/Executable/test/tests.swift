@@ -171,9 +171,16 @@ public enum Tests {
     /// Builds and runs every product of `plan`, streaming both. The build is `swift build
     /// --product`, incremental in the package's own `.build`; the binary then runs directly, so a
     /// compile error (`buildFailed`) and a failing product (`failed`) stay apart. `resolve` has
-    /// already checked the products against the manifest. `environment` is set on each product's
-    /// process (`TESTFLOWS_CHANGED` for `sbm test --changed`).
-    public static func execute(_ plan: Plan, environment: [String: String] = [:], output: TextSink = .standard) async throws {
+    /// already checked the products against the manifest. Each product's process gets `arguments`
+    /// and `environment` (`TESTFLOWS_CHANGED` for `sbm test --changed`), and in `TESTFLOWS_COMMAND`
+    /// the command that starts it again, for its report to repeat.
+    public static func execute(
+        _ plan: Plan,
+        arguments: [String] = [],
+        environment: [String: String] = [:],
+        output: TextSink = .standard,
+        command: (String) -> String = { "sbm test --product \($0) --" }
+    ) async throws {
         let clock = ContinuousClock()
         for run in plan.runs {
             let config = Build.Config(mode: run.mode, system: run.system)
@@ -204,10 +211,10 @@ public enum Tests {
                 let runStart = clock.now
                 let result = try await stream(
                     directory.appendingPathComponent(product).path,
-                    [],
+                    arguments,
                     in: run.package,
                     // STDBUF1: stdout is a pipe, which libc would otherwise buffer in full.
-                    environment: ["STDBUF1": "L", "NSUnbufferedIO": "YES"]
+                    environment: ["STDBUF1": "L", "NSUnbufferedIO": "YES", "TESTFLOWS_COMMAND": command(product)]
                         .merging(environment) { _, given in given },
                     output: output
                 )

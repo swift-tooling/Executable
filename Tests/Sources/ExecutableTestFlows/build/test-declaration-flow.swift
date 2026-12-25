@@ -145,6 +145,15 @@ extension ExecutableFlowSuite {
                 try Expect.true(buffer.text().contains("tests-"), "the product's output reaches the sink")
 
                 let main = fixture.root.appendingPathComponent("Tests/Sources/FixtureTests/main.swift")
+                let echo = """
+                    import Foundation
+                    let environment = ProcessInfo.processInfo.environment
+                    print(CommandLine.arguments.dropFirst().joined(separator: "|"), environment["TESTFLOWS_COMMAND"] ?? "none")
+                    """
+                try echo.write(to: main, atomically: true, encoding: .utf8)
+                let passed = TextBuffer(limit: 64_000)
+                try await Tests.execute(plan, arguments: ["--tag", "a b"], output: .collecting(into: passed))
+                try Expect.contains(passed.text(), "--tag|a b sbm test --product t_fixture --", "arguments and the command reach the product")
                 func executeFails(_ source: String) async throws -> Tests.RunError? {
                     try source.write(to: main, atomically: true, encoding: .utf8)
                     do {

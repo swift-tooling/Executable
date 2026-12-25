@@ -15,7 +15,6 @@ let package = Package(
     dependencies: [
         .package(path: ".."),
         .package(url: "https://github.com/lco-langs/Frame.git", branch: "master"),
-        .package(url: "https://github.com/swift-tooling/Testing.git", branch: "master"),
         .package(url: "https://github.com/swift-tooling/TestFlows.git", branch: "master"),
         .package(url: "https://github.com/swift-dist/Distribution.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/IO.git", branch: "master"),
@@ -30,7 +29,7 @@ let package = Package(
             dependencies: [
                 .product(name: "Executable", package: "Executable"),
                 .product(name: "ExecutableLegacy", package: "Executable"),
-                .product(name: "Testing", package: "Testing"),
+                .product(name: "TestFlows", package: "TestFlows"),
             ]
         ),
         .executableTarget(
@@ -39,7 +38,7 @@ let package = Package(
                 .product(name: "Executable", package: "Executable"),
                 .product(name: "Frame", package: "Frame"),
                 .product(name: "Roots", package: "Frame"),
-                .product(name: "Testing", package: "Testing"),
+                .product(name: "TestFlows", package: "TestFlows"),
             ]
         ),
         .executableTarget(

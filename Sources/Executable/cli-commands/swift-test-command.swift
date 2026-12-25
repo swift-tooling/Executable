@@ -8,8 +8,14 @@ public enum SwiftTestCommand: BoundArgumentCommand {
 
     public enum SelectionError: Error, LocalizedError {
         case conflictingOptions
+        case argumentsForSeveral([String])
         public var errorDescription: String? {
-            "Choose only one of --all, --live, --group and --product."
+            switch self {
+            case .conflictingOptions:
+                "Choose only one of --all, --live, --group and --product."
+            case .argumentsForSeveral(let products):
+                "Arguments after -- go to one product, and this runs \(products.joined(separator: ", ")): choose one with --product."
+            }
         }
     }
 
@@ -47,6 +53,7 @@ public enum SwiftTestCommand: BoundArgumentCommand {
             try params(Options.self),
             example("sbm test", description: "The Tests/ package's primary product."),
             example("sbm test --group flows", description: "One group of test products."),
+            example("sbm test -- --failed-last -v", description: "What follows -- goes to the product (--help lists what it takes)."),
         ]
     }
 
@@ -54,10 +61,10 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         _ options: Options,
         invocation: ParsedInvocation
     ) async throws {
-        try await run(options, kind: .tests)
+        try await run(options, kind: .tests, arguments: invocation.passthrough)
     }
 
-    static func run(_ options: Options, kind: Tests.Kind) async throws {
+    static func run(_ options: Options, kind: Tests.Kind, arguments: [String] = []) async throws {
         let choices = [options.all, options.live, options.group != nil, options.product != nil].filter { $0 }.count
         guard choices <= 1 else { throw SelectionError.conflictingOptions }
         let selection: TestConfiguration.Selection
@@ -74,7 +81,7 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         if options.changed || options.since != nil {
             environment[changedEnvironmentKey] = options.since ?? "1"
         }
-        try await run(at: root, selection: selection, kind: kind, steps: SwiftBuildSteps().with(options.tidy), environment: environment)
+        try await run(at: root, selection: selection, kind: kind, arguments: arguments, steps: SwiftBuildSteps().with(options.tidy), environment: environment)
     }
 
     /// What TestFlows reads to choose flows by the changed files
@@ -89,11 +96,20 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         at root: URL,
         selection: TestConfiguration.Selection,
         kind: Tests.Kind,
+        arguments: [String] = [],
         steps: SwiftBuildSteps? = nil,
         environment: [String: String] = [:],
         output: TextSink = .standard
     ) async throws {
         let plan = try await Tests.resolve(at: root, selection: selection, kind: kind)
+        let products = plan.runs.flatMap(\.products)
+        guard arguments.isEmpty || products.count == 1 else {
+            throw SelectionError.argumentsForSeveral(products)
+        }
+        var environment = environment
+        // The product writes to a pipe; only this process knows where that ends up.
+        environment["TESTFLOWS_COLOR"] = isatty(STDOUT_FILENO) == 1 ? "1" : "0"
+        environment["TESTFLOWS_ROOT"] = try FileSystem.cwd().path
         var packages: [URL] = []
         for run in plan.runs where !packages.contains(run.package) {
             packages.append(run.package)
@@ -104,7 +120,10 @@ public enum SwiftTestCommand: BoundArgumentCommand {
         for run in plan.runs {
             output.line("\(run.package.appendingPathComponent("Package.swift").path): \(run.products.joined(separator: ", "))")
         }
-        try await Tests.execute(plan, environment: environment, output: output)
+        let verb = kind == .benchmarks ? "sbm bench" : "sbm test"
+        try await Tests.execute(plan, arguments: arguments, environment: environment, output: output) { product in
+            selection == .primary ? "\(verb) --" : "\(verb) --product \(product) --"
+        }
         if let steps {
             try await SwiftBuildSteps.tidyAfter(packages, clean: steps.clean, wipe: steps.wipe, output: output)
         }
@@ -125,6 +144,6 @@ public enum SwiftBenchCommand: BoundArgumentCommand {
         _ options: SwiftTestCommand.Options,
         invocation: ParsedInvocation
     ) async throws {
-        try await SwiftTestCommand.run(options, kind: .benchmarks)
+        try await SwiftTestCommand.run(options, kind: .benchmarks, arguments: invocation.passthrough)
     }
 }

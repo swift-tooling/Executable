@@ -1,5 +1,5 @@
 {
-  "originHash" : "7b5c0cd8455d62d5b9a048a9b7df9ec516fc4ff3ec404bfa6598cbac2f87d4c4",
+  "originHash" : "8f70091a682cdc03a501ad74d6f11a19ac0eddbfc3b58f09eebb22bfb7710b35",
   "pins" : [
     {
       "identity" : "ansi",
@@ -367,7 +367,7 @@
       "location" : "https://github.com/swift-tooling/TestFlows.git",
       "state" : {
         "branch" : "master",
-        "revision" : "7e6d08393f00016318032ed8cd713fc04ca4fb25"
+        "revision" : "5369843fca5c97ae1b19e647b61b3fbee27b2484"
       }
     },
     {
@@ -376,7 +376,7 @@
       "location" : "https://github.com/swift-tooling/Testing.git",
       "state" : {
         "branch" : "master",
-        "revision" : "90e55bb1c86e782e33601d51771f271194e959d6"
+        "revision" : "43932494784230362c377640cbc5782673ab1571"
       }
     },
     {
