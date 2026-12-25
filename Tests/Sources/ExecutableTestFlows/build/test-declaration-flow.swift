@@ -1,4 +1,4 @@
-import Executable
+@_spi(Testing) import Executable
 import ExecutableLegacy
 import Foundation
 import Primitives
@@ -188,6 +188,42 @@ extension ExecutableFlowSuite {
 
                 let inside = try await Tests.resolve(at: fixture.root.appendingPathComponent("Benchmarks"), kind: .benchmarks)
                 try Expect.equal(inside.products, ["b_fixture"], "resolving from inside Benchmarks/ finds the same product")
+            }
+
+            Step("a passed graph check is remembered until a manifest or Package.resolved changes") {
+                let fixture = try SwiftPackageFixture()
+                defer { fixture.remove() }
+                try fixture.writeTestPackage()
+                let package = fixture.root.appendingPathComponent("Tests", isDirectory: true)
+                let verified = VerifiedGraph(package: package, parent: fixture.root)
+                func append(_ text: String, to file: URL) throws {
+                    let current = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+                    try (current + text).write(to: file, atomically: true, encoding: .utf8)
+                }
+
+                try Expect.false(verified.isCurrent, "nothing is remembered before the first check")
+                _ = try await Tests.resolve(at: fixture.root)
+                try Expect.true(verified.isCurrent, "a passed check is remembered")
+
+                try append("\n// changed\n", to: fixture.root.appendingPathComponent("Package.swift"))
+                try Expect.false(verified.isCurrent, "the parent's manifest counts")
+                _ = try await Tests.resolve(at: fixture.root)
+                try Expect.true(verified.isCurrent, "and is remembered again")
+
+                let resolved = package.appendingPathComponent("Package.resolved")
+                try append("\n", to: resolved)
+                try Expect.false(verified.isCurrent, "Package.resolved counts")
+                try FileManager.default.removeItem(at: resolved)
+                _ = try await Tests.resolve(at: fixture.root)
+
+                try fixture.writeTestPackage(throughSibling: true)
+                for _ in 0..<2 {
+                    do {
+                        _ = try await Tests.resolve(at: fixture.root)
+                        throw TestDeclarationFlowError.unexpectedOutcome("a graph that turned bad must be refused")
+                    } catch Tests.RunError.parentReachedThroughDependencies {}
+                }
+                try Expect.false(verified.isCurrent, "a refused graph is never remembered")
             }
 
             Step("test package reaching its parent through another dependency is refused") {

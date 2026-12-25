@@ -152,8 +152,11 @@ public enum Tests {
 
     /// The parent may only be a direct dependency of the test package. A deeper edge means a
     /// dependency brings in the parent's remote copy, which SwiftPM unifies with the local one
-    /// under a "Conflicting identity" warning it plans to turn into an error.
+    /// under a "Conflicting identity" warning it plans to turn into an error. A graph that passed
+    /// is not checked again until a manifest or `Package.resolved` changes (`VerifiedGraph`).
     public static func verifyGraph(of package: URL, parent: URL) async throws {
+        let verified = VerifiedGraph(package: package, parent: parent)
+        guard !verified.isCurrent else { return }
         let graph = try await Package.graph(at: package)
         let parentIdentity = parent.lastPathComponent.lowercased()
         let dependents = graph.edges
@@ -162,6 +165,7 @@ public enum Tests {
         guard dependents.isEmpty else {
             throw RunError.parentReachedThroughDependencies(parent: parentIdentity, dependents: dependents)
         }
+        verified.record(graph)
     }
 
     /// Builds and runs every product of `plan`, streaming both. The build is `swift build
