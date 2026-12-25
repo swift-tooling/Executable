@@ -206,6 +206,7 @@ extension ExecutableFlowSuite {
                         "fixture-cli",
                         "--destination",
                         destination.path,
+                        "--deploy",
                         "--sign",
                         "ad-hoc",
                         "--sign-identifier",
