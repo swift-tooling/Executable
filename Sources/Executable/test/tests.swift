@@ -1,6 +1,7 @@
 import Primitives
 import Foundation
 import IO
+import Processes
 
 /// Resolves and runs executable test and benchmark products without a separate SwiftPM runner.
 ///
@@ -45,6 +46,8 @@ public enum Tests {
     public enum RunError: Error, Sendable, LocalizedError {
         case notConfigured(URL, Kind)
         case ambiguousPrimary([URL])
+        case buildFailed(product: String, exitCode: Int32?, signal: Int32?)
+        case binaryDirectoryNotFound(URL, String)
         case failed(product: String, exitCode: Int32?, signal: Int32?)
         case parentReachedThroughDependencies(parent: String, dependents: [String])
 
@@ -54,6 +57,10 @@ public enum Tests {
                 return "No \(kind.noun) package (a directory with Package.swift and package.frame declaring `\(kind.declaration)`) below \(project.path)."
             case .ambiguousPrimary(let packages):
                 return "Several packages and none at the conventional directory: choose one with -p (\(packages.map(\.lastPathComponent).joined(separator: ", ")))."
+            case .buildFailed(let product, let code, let signal):
+                return "Product '\(product)' did not build (exit: \(String(describing: code)), signal: \(String(describing: signal)))."
+            case .binaryDirectoryNotFound(let package, let message):
+                return "SwiftPM gave no binary directory for \(package.path): \(message)"
             case .failed(let product, let code, let signal):
                 return "Product '\(product)' failed (exit: \(String(describing: code)), signal: \(String(describing: signal)))."
             case .parentReachedThroughDependencies(let parent, let dependents):
@@ -157,24 +164,107 @@ public enum Tests {
         }
     }
 
-    /// Runs every product of `plan`; `environment` is set on each product's
+    /// Builds and runs every product of `plan`, streaming both. The build is `swift build
+    /// --product`, incremental in the package's own `.build`; the binary then runs directly, so a
+    /// compile error (`buildFailed`) and a failing product (`failed`) stay apart. `resolve` has
+    /// already checked the products against the manifest. `environment` is set on each product's
     /// process (`TESTFLOWS_CHANGED` for `sbm test --changed`).
     public static func execute(_ plan: Plan, environment: [String: String] = [:], output: TextSink = .standard) async throws {
+        let clock = ContinuousClock()
         for run in plan.runs {
+            let config = Build.Config(mode: run.mode, system: run.system)
+            var binaries: URL?
             for product in run.products {
+                output.line("Building \(product)…")
+                let buildStart = clock.now
+                let build = try await stream(
+                    "/usr/bin/env",
+                    ["swift"] + config.buildArgs + ["--product", product],
+                    in: run.package,
+                    output: output
+                )
+                guard build.isSuccess else {
+                    throw RunError.buildFailed(product: product, exitCode: build.exitCode, signal: build.signal)
+                }
+                output.line("Built \(product) in \(seconds(clock.now - buildStart)).")
+
+                let directory: URL
+                if let binaries {
+                    directory = binaries
+                } else {
+                    directory = try await binaryDirectory(of: run.package, config: config)
+                    binaries = directory
+                }
+
                 output.line("Running \(product)…")
-                let result = try await SwiftRun.run(.init(product: product, mode: run.mode, system: run.system, environment: environment), at: run.package)
-                if !result.stdoutText.isEmpty { output.write(result.stdoutText) }
-                if !result.stderrText.isEmpty { output.write(result.stderrText, to: .error) }
+                let runStart = clock.now
+                let result = try await stream(
+                    directory.appendingPathComponent(product).path,
+                    [],
+                    in: run.package,
+                    // STDBUF1: stdout is a pipe, which libc would otherwise buffer in full.
+                    environment: ["STDBUF1": "L", "NSUnbufferedIO": "YES"]
+                        .merging(environment) { _, given in given },
+                    output: output
+                )
                 guard result.isSuccess else {
                     throw RunError.failed(product: product, exitCode: result.exitCode, signal: result.signal)
                 }
+                output.line("Ran \(product) in \(seconds(clock.now - runStart)).")
             }
         }
     }
 }
 
 private extension Tests {
+    /// Where SwiftPM puts the binaries: it differs per build system, so SwiftPM is asked.
+    static func binaryDirectory(of package: URL, config: Build.Config) async throws -> URL {
+        let result = try await ProcessRunner().run(
+            .init(
+                executable: .path("/usr/bin/env"),
+                arguments: ["swift"] + config.buildArgs + ["--show-bin-path"],
+                workingDirectory: package
+            )
+        )
+        let path = result.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard result.isSuccess, !path.isEmpty else {
+            throw RunError.binaryDirectoryNotFound(package, result.stderrText)
+        }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    /// Runs a process over pipes, passing its output on as it arrives. Pipes rather than a
+    /// pseudo-terminal: a test must not take its standard input for an interactive one.
+    static func stream(
+        _ executable: String,
+        _ arguments: [String],
+        in directory: URL,
+        environment: [String: String] = [:],
+        output: TextSink
+    ) async throws -> ProcessResult {
+        let stdout = UTF8Chunks()
+        let stderr = UTF8Chunks()
+        let result = try await ProcessRunner().run(
+            .init(
+                executable: .path(executable),
+                arguments: arguments,
+                workingDirectory: directory,
+                environment: .inheritedUpdating(environment),
+                io: .pipes,
+                outputLimit: .max
+            ),
+            onStdout: { output.write(await stdout.append($0)) },
+            onStderr: { output.write(await stderr.append($0), to: .error) }
+        )
+        output.write(await stdout.finish())
+        output.write(await stderr.finish(), to: .error)
+        return result
+    }
+
+    static func seconds(_ duration: Duration) -> String {
+        duration.formatted(.units(allowed: [.minutes, .seconds], width: .narrow, fractionalPart: .show(length: 1)))
+    }
+
     static func description(in directory: URL) throws -> PackageFrame.Description? {
         guard let file = try BuildObjectDiscovery.local(named: PackageFrame.fileName, in: directory) else { return nil }
         return try PackageFrame.read(file)

@@ -22,6 +22,7 @@ let package = Package(
         .package(url: "https://github.com/swift-lco/Readers.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Writers.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Processes.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Primitives.git", branch: "master"),
     ],
     targets: [
         .executableTarget(
@@ -52,6 +53,7 @@ let package = Package(
                 .product(name: "Readers", package: "Readers"),
                 .product(name: "Writers", package: "Writers"),
                 .product(name: "Processes", package: "Processes"),
+                .product(name: "Primitives", package: "Primitives"),
             ]
         ),
     ]

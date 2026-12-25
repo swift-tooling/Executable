@@ -1,6 +1,7 @@
 import Executable
 import ExecutableLegacy
 import Foundation
+import Primitives
 import TestFlows
 
 extension ExecutableFlowSuite {
@@ -139,7 +140,26 @@ extension ExecutableFlowSuite {
                 let plan = try await Tests.resolve(at: fixture.root)
                 try Expect.equal(plan.runs.map(\.package.lastPathComponent), ["Tests"], "products run in the nested test package")
                 try Expect.equal(plan.products, ["t_fixture"], "the only test product is the primary")
-                try await Tests.execute(plan)
+                let buffer = TextBuffer(limit: 64_000)
+                try await Tests.execute(plan, output: .collecting(into: buffer))
+                try Expect.true(buffer.text().contains("tests-"), "the product's output reaches the sink")
+
+                let main = fixture.root.appendingPathComponent("Tests/Sources/FixtureTests/main.swift")
+                func executeFails(_ source: String) async throws -> Tests.RunError? {
+                    try source.write(to: main, atomically: true, encoding: .utf8)
+                    do {
+                        try await Tests.execute(plan, output: .discard)
+                        return nil
+                    } catch let error as Tests.RunError {
+                        return error
+                    }
+                }
+                guard case .failed("t_fixture", 3, _)? = try await executeFails("import Foundation\nexit(3)\n") else {
+                    throw TestDeclarationFlowError.unexpectedOutcome("a failing product keeps its exit code")
+                }
+                guard case .buildFailed("t_fixture", _, _)? = try await executeFails("let broken: Int = \"text\"\n") else {
+                    throw TestDeclarationFlowError.unexpectedOutcome("a compile error is a build failure")
+                }
 
                 let inside = try await Tests.resolve(at: fixture.root.appendingPathComponent("Tests"))
                 try Expect.equal(inside.products, ["t_fixture"], "resolving from inside the test package finds the same product")
@@ -188,6 +208,10 @@ extension ExecutableFlowSuite {
             }
         }
     }
+}
+
+private enum TestDeclarationFlowError: Error {
+    case unexpectedOutcome(String)
 }
 
 private func sampleTestBuildObject() -> String {

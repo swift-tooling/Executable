@@ -1,5 +1,5 @@
 import Foundation
-import Executable
+@_spi(Testing) import Executable
 import Frame
 import Roots
 import Testing
@@ -417,6 +417,21 @@ enum ExecutableFrameTests {
             try BuildOutcome.write(succeeded: true, project: root)
             try Expect.equal(try BuildOutcome.succeeded(project: root), true, "a later success replaces it")
             try Expect.equal(BuildOutcome.file(project: root).path, root.appendingPathComponent(".build/sbm/last-build").path, "beside sbm's other records")
+        }
+
+        Test("process output: a character split over chunks arrives whole") {
+            for text in ["é✓😀 done", "plain"] {
+                let chunks = UTF8Chunks()
+                var decoded = ""
+                for byte in Data(text.utf8) { decoded += await chunks.append(Data([byte])) }
+                decoded += await chunks.finish()
+                try Expect.equal(decoded, text, "byte by byte")
+            }
+            let cut = UTF8Chunks()
+            let partial = await cut.append(Data([0x61, 0xE2, 0x9C]))
+            try Expect.equal(partial, "a", "the unfinished character is held back")
+            let rest = await cut.finish()
+            try Expect.equal(rest, "\u{FFFD}", "and replaced when the output ends")
         }
 
         Test("tests and benchmarks: .system parsed, written back, passed to the test runs") {
